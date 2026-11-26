@@ -46,10 +46,11 @@ TOOLS = [
     {"name": "audit_site", "title": "Audit content and SEO", "read": True,
      "description": "Checks every published post and page: missing alt text, broken internal links, missing or duplicate meta descriptions, "
                     "extra H1s, long or duplicate titles, old years in titles, thin content, orphan posts and menu pages hidden from search. "
-                    "Each finding has an id, evidence and whether it can be fixed automatically or needs a person.",
+                    "Each finding has an id, evidence and whether it can be fixed automatically or needs a person. Also returns a 0-100 health score.",
      "inputSchema": schema({"checks": {"type": "array", "items": {"enum": list(A.CHECKS)}}})},
     {"name": "propose_fixes", "title": "Propose fixes for audit findings", "read": False,
-     "description": "Builds a change set for the given finding ids (or all fixable ones) with before/after for every edit. Nothing is changed "
+     "description": "Builds a change set for the given finding ids (or all fixable ones) with before/after for every edit. For posts nobody links to, it "
+                    "finds pages that already mention them and proposes the link. Protected pages are never touched. Nothing is changed "
                     "on the site: a person reviews, approves and applies it in the review console. Returns the change set id.",
      "inputSchema": schema({"finding_ids": {"type": "array", "items": {"type": "string"}}, "title": {"type": "string"}}, ["title"])},
     {"name": "propose_edit", "title": "Propose an edit to a post or page", "read": False,
@@ -64,7 +65,7 @@ TOOLS = [
      "description": "Change sets and their status: proposed, approved, applied, rejected, stale or rolled back.",
      "inputSchema": schema({"status": {"type": "string"}})},
     {"name": "get_change_set", "title": "Read a change set", "read": True,
-     "description": "Every edit in a change set with before/after, who approved it and what was applied.",
+     "description": "Every edit in a change set with before/after, each reviewer decision and note (rejected edits come back here so you can learn from them), who approved it and what was applied.",
      "inputSchema": schema({"id": {"type": "string"}}, ["id"])},
 ]
 
@@ -112,12 +113,17 @@ class Server:
             if args.get("checks"):
                 f = [x for x in f if x["check"] in args["checks"]]
             self.last_audit = f
-            return {"findings": f, "fixable": sum(1 for x in f if x["fix"] == "fix"), "need_a_person": sum(1 for x in f if x["fix"] == "person")}
+            n = len(wp.list("posts")) + len(wp.list("pages"))
+            return {"health": A.score(f, n), "findings": f, "fixable": sum(1 for x in f if x["fix"] == "fix"),
+                    "need_a_person": sum(1 for x in f if x["fix"] == "person")}
         if name == "propose_fixes":
             if not self.last_audit:
                 self.call("audit_site", {})
             cs = C.propose(self.store, wp, self.last_audit, args["title"], ids=args.get("finding_ids"))
+            fixed = {x for it in cs["items"] for x in str(it["finding"]).split(", ")}
+            n = len(wp.list("posts")) + len(wp.list("pages"))
             return {"change_set": cs["id"], "edits": len(cs["items"]), "skipped": cs["skipped"], "status": cs["status"],
+                    "health_now": A.score(self.last_audit, n), "health_if_approved": A.score([x for x in self.last_audit if x["id"] not in fixed], n),
                     "next": "A person reviews and approves this in the review console. Nothing has changed on the site."}
         if name == "propose_edit":
             fields = {k2: args[k1] for k1, k2 in (("title", "title"), ("content", "content"), ("meta_description", "meta._seo_description")) if k1 in args}

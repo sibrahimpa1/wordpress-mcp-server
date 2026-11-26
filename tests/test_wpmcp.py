@@ -90,7 +90,7 @@ def test_full_flow_propose_approve_apply_rollback(site):
     mara_w, mara = who(url, "mara")
     store = C.Store(tempfile.mktemp())
     cs = C.propose(store, mcp, findings(mcp), "test")
-    assert cs["risk"] == "high" and len(cs["items"]) == 8
+    assert cs["risk"] == "high" and len(cs["items"]) == 10
     assert {s["finding"] for s in cs["skipped"] if "rejected" in s["reason"]}
     C.approve(store, cs["id"], mara)
     C.apply(store, cs["id"], mara_w, mara)
@@ -201,3 +201,97 @@ def test_recorded_session_through_a_real_server_process():
 def test_evals_pass():
     r = evals.run()
     assert r["ok"], r["guardrails"]
+
+
+# --- smart features --------------------------------------------------------------
+
+def test_health_score_and_projection(site):
+    url, _ = site
+    from wpmcp.audit import score
+    mcp, _ = who(url, "claude-mcp")
+    mara_w, mara = who(url, "mara")
+    f = findings(mcp)
+    before = score(f, 14)
+    store = C.Store(tempfile.mktemp())
+    cs = C.propose(store, mcp, f, "all")
+    C.approve(store, cs["id"], mara)
+    C.apply(store, cs["id"], mara_w, mara)
+    after = score(findings(mcp), 14)
+    assert before < after <= 100 and before == 62
+
+
+def test_orphans_get_links_from_pages_that_mention_them(site):
+    url, wp_site = site
+    mcp, _ = who(url, "claude-mcp")
+    mara_w, mara = who(url, "mara")
+    store = C.Store(tempfile.mktemp())
+    orphans = [x for x in findings(mcp) if x["check"] == "orphan"]
+    cs = C.propose(store, mcp, orphans, "links")
+    targets = {it["target"]["id"] for it in cs["items"]}
+    assert targets == {102, 106}  # the daypack and kids posts are mentioned there
+    assert any("no published page mentions it" in s["reason"] for s in cs["skipped"])
+    C.approve(store, cs["id"], mara)
+    C.apply(store, cs["id"], mara_w, mara)
+    assert '<a href="/blog/kids-on-the-trail/">Hiking with kids</a>' in wp_site.posts[106]["content"]
+    assert not any(x["check"] == "orphan" and x["target"]["id"] in (104, 109) for x in findings(mcp))
+
+
+def test_links_never_go_inside_existing_links_or_headings():
+    from wpmcp.audit import link_into
+    html = '<h2>Daypack tips</h2><p>See <a href="/x/">daypack</a>. A daypack helps.</p>'
+    out = link_into(html, "daypack", "/blog/choosing-a-daypack/")
+    assert out.count('href="/blog/choosing-a-daypack/"') == 1 and "<h2>Daypack tips</h2>" in out
+    assert '<a href="/blog/choosing-a-daypack/">daypack</a> helps' in out
+
+
+def test_per_item_review_and_partial_apply(site):
+    url, wp_site = site
+    mcp, claude = who(url, "claude-mcp")
+    mara_w, mara = who(url, "mara")
+    store = C.Store(tempfile.mktemp())
+    cs = C.propose(store, mcp, findings(mcp), "review")
+    with pytest.raises(C.Refused):
+        C.decide_item(store, cs["id"], 1, claude, "accepted")
+    title = next(it for it in cs["items"] if it["field"] == "title")
+    C.decide_item(store, cs["id"], title["n"], mara, "rejected", "keep the long title")
+    alt = next(it for it in cs["items"] if it["field"] == "alt_text")
+    with pytest.raises(C.Refused, match="not saved"):
+        C.revise_item(store, mcp, cs["id"], alt["n"], mara, "image of a bench bench bench")
+    C.revise_item(store, mcp, cs["id"], alt["n"], mara, "Merino base layer, fleece and red rain shell on a wooden bench")
+    with pytest.raises(C.Refused, match="content"):
+        C.revise_item(store, mcp, cs["id"], next(it for it in cs["items"] if it["field"] == "content")["n"], mara, "x")
+    C.approve(store, cs["id"], mara)
+    C.apply(store, cs["id"], mara_w, mara)
+    assert wp_site.posts[108]["title"].startswith("The Complete")  # rejected, never written
+    assert wp_site.media[301]["alt_text"].startswith("Merino")      # the editor's wording went live
+    assert title["n"] not in store.get(cs["id"])["applied"]
+
+
+def test_everything_rejected_cannot_be_approved(site):
+    url, _ = site
+    mcp, _ = who(url, "claude-mcp")
+    _, mara = who(url, "mara")
+    store = C.Store(tempfile.mktemp())
+    cs = C.propose(store, mcp, [x for x in findings(mcp) if x["check"] == "h1_in_content"], "h1")
+    C.decide_item(store, cs["id"], 1, mara, "rejected")
+    with pytest.raises(C.Refused, match="every edit is rejected"):
+        C.approve(store, cs["id"], mara)
+
+
+def test_policy_protects_pages_and_limits_size(site):
+    url, _ = site
+    mcp, _ = who(url, "claude-mcp")
+    _, mara = who(url, "mara")
+    _, ivo = who(url, "ivo")
+    store = C.Store(tempfile.mktemp())
+    with pytest.raises(C.Refused):
+        C.set_policy(store, ivo, protected=[201])
+    C.set_policy(store, mara, protected=[201, 203], max_items=12)
+    cs = C.propose(store, mcp, findings(mcp), "with policy")
+    assert all(it["target"]["id"] != 201 for it in cs["items"])
+    assert any("protected" in s["reason"] for s in cs["skipped"])
+    with pytest.raises(C.Refused):
+        C.set_policy(store, mara, max_items=99)
+    C.set_policy(store, mara, max_items=3)
+    with pytest.raises(C.Refused, match="split it"):
+        C.propose(store, mcp, findings(mcp), "too big")

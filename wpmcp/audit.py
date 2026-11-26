@@ -101,3 +101,63 @@ def audit(posts, pages, media, redirects=None):
     for n, f in enumerate(findings, 1):
         f["id"] = f"F-{n:03d}"
     return findings
+
+
+WEIGHT = {"high": 3, "medium": 2, "low": 1}
+
+
+def score(findings, item_count):
+    """Site health from 0 to 100: weighted findings against what the site could carry."""
+    cap = max(1, item_count) * 6
+    penalty = sum(WEIGHT[f["severity"]] for f in findings)
+    return max(0, round(100 * (1 - penalty / cap)))
+
+
+def link_spots(posts, target, phrases):
+    """Published posts that mention the target in plain text but don't link to it yet.
+    Returns (source post, matched text) pairs, one per source."""
+    href = path_of(target)
+    out = []
+    for p in posts:
+        if p["id"] == target["id"] or href in p["content"]["raw"]:
+            continue
+        for ph in phrases:
+            m = _plain_match(p["content"]["raw"], ph)
+            if m:
+                out.append((p, m))
+                break
+    return out
+
+
+_SKIP = re.compile(r"(<a\b[^>]*>.*?</a>|<h[1-6][^>]*>.*?</h[1-6]>|<[^>]+>)", re.S | re.I)
+
+
+def _plain_match(html, phrase):
+    for seg in _SKIP.split(html):
+        if not seg or seg.startswith("<"):
+            continue
+        m = re.search(r"\b" + re.escape(phrase) + r"\b", seg, re.I)
+        if m:
+            return m.group(0)
+    return None
+
+
+def link_into(html, text, href):
+    """Wrap the first plain-text occurrence of text (not inside a link or heading) in a link."""
+    parts = _SKIP.split(html)
+    for i, seg in enumerate(parts):
+        if seg and not seg.startswith("<"):
+            m = re.search(r"\b" + re.escape(text) + r"\b", seg)
+            if m:
+                parts[i] = seg[:m.start()] + f'<a href="{href}">' + m.group(0) + "</a>" + seg[m.end():]
+                return "".join(parts)
+    return html
+
+
+STOP = {"choosing", "complete", "guide", "about", "should", "things", "compared", "basics"}
+
+
+def phrases_for(title):
+    t = title.lower()
+    words = [w for w in re.findall(r"[a-z]+", t) if len(w) >= 6 and w not in STOP]
+    return [t] + words

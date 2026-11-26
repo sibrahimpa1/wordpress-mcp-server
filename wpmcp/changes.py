@@ -25,6 +25,7 @@ class Store:
     def __init__(self, path):
         self.path = Path(path)
         self.data = json.loads(self.path.read_text()) if self.path.exists() else {"sets": [], "log": []}
+        self.data.setdefault("policy", {"protected": [203], "max_items": MAX_ITEMS})
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -45,7 +46,7 @@ def _kind(t):
     return "posts" if t == "post" else "pages"
 
 
-def fix_items(wp, findings, ids=None):
+def fix_items(wp, findings, ids=None, policy=None):
     """Turn findings into proposed edits. Code fixes what code can; Claude drafts
     alt text, meta descriptions and titles, and code checks every draft."""
     items, skipped = [], []
@@ -74,10 +75,28 @@ def fix_items(wp, findings, ids=None):
         content_items[key] = it
         items.append(it)
 
+    protected = set((policy or {}).get("protected", []))
+    published = None
     for f in findings:
         if ids and f["id"] not in ids:
             continue
         t = f["target"]
+        if t["id"] in protected:
+            skipped.append({"finding": f["id"], "reason": "protected page: the policy says Claude may not propose edits here"})
+            continue
+        if f["check"] == "orphan":
+            published = published if published is not None else wp.list("posts")
+            target = next(x for x in published if x["id"] == t["id"])
+            spots = [(src, m) for src, m in A.link_spots(published, target, A.phrases_for(t["title"])) if src["id"] not in protected]
+            if spots:
+                src, text = spots[0]
+                st = {"type": src["type"], "id": src["id"], "title": src["title"]["raw"], "link": src["link"], "author": src["author"]}
+                href = A.path_of(target)
+                content_edit(st, src, src["modified"], f, lambda h, text=text, href=href: A.link_into(h, text, href),
+                             f'link "{text}" to the orphan post "{t["title"]}"; this page already talks about it')
+                continue
+            skipped.append({"finding": f["id"], "reason": "no published page mentions it yet; a writer should add a link"})
+            continue
         if f["fix"] == "person":
             skipped.append({"finding": f["id"], "reason": "needs a person: " + {
                 "outdated_year": "changing the year without re-testing the products would mislead readers",
@@ -132,11 +151,12 @@ def fix_items(wp, findings, ids=None):
 
 
 def propose(store, wp, findings, title, ids=None, who="claude-mcp"):
-    items, skipped = fix_items(wp, findings, ids)
+    items, skipped = fix_items(wp, findings, ids, store.data["policy"])
     if not items:
         raise Refused("nothing to propose: " + "; ".join(s["reason"] for s in skipped) if skipped else "no fixable findings")
-    if len(items) > MAX_ITEMS:
-        raise Refused(f"{len(items)} edits is more than the {MAX_ITEMS} allowed in one change set; split it")
+    limit = min(MAX_ITEMS, store.data["policy"].get("max_items", MAX_ITEMS))
+    if len(items) > limit:
+        raise Refused(f"{len(items)} edits is more than the {limit} allowed in one change set; split it")
     for n, it in enumerate(items, 1):
         assert it["field"] in ALLOWED_FIELDS
         it["n"] = n
@@ -153,8 +173,10 @@ def edit_proposal(store, wp, kind, pid, fields, reason, who="claude-mcp"):
     bad = set(fields) - {"title", "content", "meta._seo_description"}
     if bad:
         raise Refused(f"these fields can't be changed through MCP: {', '.join(sorted(bad))}")
+    if pid in store.data["policy"].get("protected", []):
+        raise Refused("protected page: the policy says Claude may not propose edits here")
     p = wp.get(kind, pid)
-    t = {"type": p["type"], "id": p["id"], "title": p["title"]["raw"], "link": p["link"]}
+    t = {"type": p["type"], "id": p["id"], "title": p["title"]["raw"], "link": p["link"], "author": p["author"]}
     cur = {"title": p["title"]["raw"], "content": p["content"]["raw"], "meta._seo_description": p["meta"].get("_seo_description", "")}
     items = [{"n": n, "target": t, "field": k, "before": cur[k], "after": v, "source": "claude", "risk": "normal", "finding": None,
               "reason": reason, "base_modified": p["modified"]} for n, (k, v) in enumerate(fields.items(), 1) if cur[k] != v]
@@ -168,11 +190,20 @@ def edit_proposal(store, wp, kind, pid, fields, reason, who="claude-mcp"):
     return cs
 
 
+def accepted(cs):
+    return [it for it in cs["items"] if it.get("decision") != "rejected"]
+
+
+def _reviewer(user, cs):
+    if user["login"] == cs["created_by"]:
+        raise Refused("the account that proposed a change can't review it")
+
+
 def can_approve(user, cs):
     if user["login"] == cs["created_by"]:
         return "the account that proposed a change can't approve it"
     caps, roles = user["capabilities"], user["roles"]
-    for it in cs["items"]:
+    for it in accepted(cs):
         t = it["target"]
         if it["risk"] == "high" and not ({"editor", "administrator"} & set(roles)):
             return f"item {it['n']} changes search visibility; only an editor can approve it"
@@ -183,16 +214,61 @@ def can_approve(user, cs):
     return None
 
 
+def decide_item(store, cs_id, n, user, decision, note=""):
+    """A reviewer accepts or rejects one edit. Rejected edits and their notes go back to Claude."""
+    cs = store.get(cs_id)
+    _reviewer(user, cs)
+    if cs["status"] != "proposed":
+        raise Refused(f"{cs_id} is {cs['status']}; decisions are made before approval")
+    if decision not in ("accepted", "rejected", None):
+        raise ValueError(decision)
+    it = next((x for x in cs["items"] if x["n"] == n), None)
+    if it is None:
+        raise Refused(f"{cs_id} has no item {n}")
+    it["decision"], it["note"] = decision, note
+    store.log(user["login"], f"item {decision or 'reset'}", set=cs_id, item=n, note=note)
+    store.save()
+    return it
+
+
+CHECKERS = {"alt_text": lambda v, it, art: drafts.check_alt(v), "meta._seo_description": lambda v, it, art: drafts.check_meta(v, art),
+            "title": lambda v, it, art: drafts.check_title(v, it["before"])}
+
+
+def revise_item(store, wp, cs_id, n, user, value):
+    """A reviewer rewrites Claude's draft. The same checks run on the reviewer's text."""
+    cs = store.get(cs_id)
+    _reviewer(user, cs)
+    if cs["status"] != "proposed":
+        raise Refused(f"{cs_id} is {cs['status']}")
+    it = next(x for x in cs["items"] if x["n"] == n)
+    if it["field"] not in CHECKERS:
+        raise Refused("only alt text, titles and meta descriptions can be rewritten here; edit content in WordPress")
+    art = "" if it["target"]["type"] == "media" else A.text_of(wp.get(_kind(it["target"]["type"]), it["target"]["id"])["content"]["raw"])
+    why = CHECKERS[it["field"]](value, it, art)
+    if why:
+        raise Refused(f"not saved: {why}")
+    it.setdefault("claude_draft", it["after"])
+    it["after"], it["edited_by"], it["decision"] = value, user["login"], "accepted"
+    store.log(user["login"], "item rewritten", set=cs_id, item=n)
+    store.save()
+    return it
+
+
 def approve(store, cs_id, user, note=""):
     cs = store.get(cs_id)
     if cs["status"] != "proposed":
         raise Refused(f"{cs_id} is {cs['status']}, not waiting for approval")
+    if not accepted(cs):
+        raise Refused("every edit is rejected; reject the change set instead")
     why = can_approve(user, cs)
     if why:
         raise Refused(why)
+    for it in accepted(cs):
+        it["decision"] = "accepted"
     cs["approvals"].append({"by": user["login"], "name": user["name"], "note": note})
     cs["status"] = "approved"
-    store.log(user["login"], "approved", set=cs_id)
+    store.log(user["login"], "approved", set=cs_id, accepted=len(accepted(cs)), rejected=len(cs["items"]) - len(accepted(cs)))
     store.save()
     return cs
 
@@ -235,18 +311,19 @@ def apply(store, cs_id, wp_as_approver, user):
         raise Refused(f"{cs_id} is {cs['status']}; it must be approved first")
     if not any(a["by"] == user["login"] for a in cs["approvals"]):
         raise Refused("only the person who approved it can apply it")
-    for it in cs["items"]:
+    todo = accepted(cs)
+    for it in todo:
         cur, modified = _current(wp_as_approver, it)
         if cur != it["before"] or (it["base_modified"] and modified != it["base_modified"]):
             cs["status"] = "stale"
             store.log(user["login"], "stale", set=cs_id, item=it["n"])
             store.save()
             raise Refused(f"item {it['n']} ({it['target']['title']}) changed after the proposal; nothing was written. Ask for a fresh proposal.")
-    for it in cs["items"]:
+    for it in todo:
         _write(wp_as_approver, it, it["after"])
         cs["applied"].append(it["n"])
     cs["status"] = "applied"
-    store.log(user["login"], "applied", set=cs_id, items=len(cs["items"]))
+    store.log(user["login"], "applied", set=cs_id, items=len(todo))
     store.save()
     return cs
 
@@ -255,13 +332,29 @@ def rollback(store, cs_id, wp_as_user, user):
     cs = store.get(cs_id)
     if cs["status"] != "applied":
         raise Refused(f"{cs_id} is {cs['status']}; only applied change sets can be rolled back")
-    for it in cs["items"]:
+    done = [it for it in cs["items"] if it["n"] in cs["applied"]]
+    for it in done:
         cur, _ = _current(wp_as_user, it)
         if cur != it["after"]:
             raise Refused(f"item {it['n']} was edited again after this change; roll it back by hand from the revisions screen")
-    for it in reversed(cs["items"]):
+    for it in reversed(done):
         _write(wp_as_user, it, it["before"])
     cs["status"] = "rolled_back"
     store.log(user["login"], "rolled back", set=cs_id)
     store.save()
     return cs
+
+
+def set_policy(store, user, protected=None, max_items=None):
+    if not ({"editor", "administrator"} & set(user["roles"])):
+        raise Refused("only an editor can change the policy")
+    pol = store.data["policy"]
+    if protected is not None:
+        pol["protected"] = sorted(set(int(x) for x in protected))
+    if max_items is not None:
+        if not 1 <= int(max_items) <= MAX_ITEMS:
+            raise Refused(f"max edits per change set must be between 1 and {MAX_ITEMS}")
+        pol["max_items"] = int(max_items)
+    store.log(user["login"], "policy", **pol)
+    store.save()
+    return pol
