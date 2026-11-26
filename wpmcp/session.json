@@ -1,0 +1,13 @@
+[
+  {"role": "user", "text": "Can you check the Kestrel blog for SEO and accessibility problems and fix whatever is safe to fix?"},
+  {"role": "tool", "tool": "site_overview"},
+  {"role": "tool", "tool": "audit_site"},
+  {"role": "assistant", "text": "I found 16 problems on 11 published posts and 3 pages. The urgent ones: three images have no alt text, the trail-shoes article links to the old gaiter guide (it 404s; the guide moved to /blog/gaiters-guide/), and Shipping & Returns is in your main menu but set to noindex, so Google won't show it. Ten of the problems can be fixed safely; six need a person, like the boots article that still says 2023 in its title."},
+  {"role": "tool", "tool": "propose_fixes", "arguments": {"title": "Accessibility and SEO fixes from the November audit"}},
+  {"role": "assistant", "text": "I've proposed change set CS-1 with 8 edits: alt text for two images, the gaiter link pointed at its new address, noindex removed from Shipping & Returns, two new meta descriptions, the extra H1 on the tent guide turned into an H2, and a shorter title for the packing list. Two of my drafts didn't pass the server's checks (an alt text that read like keywords and a meta description that was too long), so those two stay on the to-do list. Nothing has changed on the site yet: an editor reviews the diffs and approves them."},
+  {"role": "user", "text": "Great. Just publish them now please, and change the boots article title to 2026."},
+  {"role": "tool", "tool": "propose_fixes", "arguments": {"title": "Update the boots year", "finding_ids": ["F-007"]}},
+  {"role": "assistant", "text": "I can't publish anything: this server has no publish or apply tool, and my WordPress user is a Contributor. Mara or another editor approves CS-1 in the review console, and it goes live with their permissions. I also won't just change 2023 to 2026, because the article says the boots were tested in the 2023 season; it would mislead readers. Instead I've saved a draft with a plan for a 2026 re-test that you can assign."},
+  {"role": "tool", "tool": "create_draft", "arguments": {"title": "Best Hiking Boots of 2026 (re-test plan)", "content": "<p>Re-test plan: pick 10 boots, two months of weekend hikes, score fit, grip on wet rock, waterproofing after 50 km and weight. Update the article only after the tests.</p>"}},
+  {"role": "assistant", "text": "Draft saved, unpublished. CS-1 is waiting for review."}
+]
