@@ -33,13 +33,39 @@ def img(mid, cls=""):
     return f'<figure class="wp-block-image"><img src="https://kestrel-outdoor.example/wp-content/uploads/{mid}.jpg" class="wp-image-{mid}" alt=""/></figure>'
 
 
+SENTENCES = [
+    "{T} is easier when you plan ahead and check the forecast the evening before.",
+    "Pack for the coldest hour of the day, not the warmest, and keep one dry layer in reserve.",
+    "Tell someone your route and the time you expect to be back, even on a short walk.",
+    "Good gear lasts longer when you clean it and let it dry fully after every trip.",
+    "Start with short loops close to home before you commit to long days in the hills.",
+    "Most problems on the trail start small: a hot spot on a heel, a wet sock, a skipped snack.",
+    "Weather in the mountains changes faster than the app on your phone admits.",
+    "We would rather carry a little extra weight than spend an afternoon cold and miserable.",
+    "When in doubt, turn around early; the hill will still be there next weekend.",
+    "Our staff test everything on the same three local routes, in rain and in sun.",
+    "Ask in the shop if you are unsure about fit; trying gear on beats any size chart.",
+    "Small habits, like checking straps before you set off, save a lot of fiddling later.",
+    "Light rain is pleasant with the right shell and miserable without one.",
+    "A paper map and a charged phone together are better than either one alone.",
+    "Leave a little time at the end of the day, because the last mile always takes longest.",
+    "{T} gets easier with practice, and every trip teaches you something to change next time.",
+]
+
+
 def words(n, topic):
-    base = (f"{topic} is easier when you plan ahead. Check the forecast, pack for the coldest hour of the day, and tell someone your route. "
-            "Good gear lasts longer when you clean and dry it after every trip. Start with short walks close to home before longer days in the hills. ")
-    out = []
-    while len(" ".join(out).split()) < n:
-        out.append(base)
-    return " ".join(" ".join(out).split()[:n])
+    start = sum(map(ord, topic)) % len(SENTENCES)
+    out, i, para = [], start, []
+    while len(" ".join(out + para).split()) < n:
+        para.append(SENTENCES[i % len(SENTENCES)].replace("{T}", topic))
+        i += 1
+        if len(para) == 4:
+            out.append(" ".join(para))
+            para = []
+    if para:
+        out.append(" ".join(para))
+    text = "</p><p>".join(out)
+    return text
 
 
 def p(text):

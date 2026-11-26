@@ -1,12 +1,27 @@
 # Proofroom: a WordPress MCP server where every change waits for an editor
 
-An MCP server that connects Claude (Desktop, Code or any MCP client) to a WordPress site through the REST API. Claude can read posts and pages, audit them for SEO and accessibility problems, propose fixes and edits, and create drafts. It cannot approve, apply, publish or delete anything. Every proposal becomes a change set with a before/after diff. An editor reviews it in the review console, approves it, and applies it with their own WordPress permissions. Every change can be rolled back.
+An MCP server that connects Claude (Desktop, Code or any MCP client) to a WordPress site through the REST API. Claude can read posts and pages, audit them for SEO and accessibility problems, propose fixes and edits, and create drafts. It cannot approve, apply, publish or delete anything. Every proposal becomes a change set. In the review console, an editor accepts, rewrites or rejects each edit, sees how it will look in Google or to a screen reader, and applies what they accepted with their own WordPress permissions. A site health score shows what the review will change, and every change can be rolled back.
 
 **Live demo: https://sibrahimpa1.github.io/wordpress-mcp-server/**
 
-The demo shows a real session: Claude's tool calls were replayed through this server, running as a subprocess, against a made-up outdoor shop's blog. Review the eight edits Claude proposed, switch between the editor, an author and Claude itself, approve and apply, roll back, or simulate someone editing a post mid-review.
+The demo shows a real session: Claude's tool calls were replayed through this server, running as a subprocess, against a made-up outdoor shop's blog. In the demo you can:
+- review the ten edits Claude proposed, one at a time, with keyboard shortcuts;
+- rewrite a draft and watch the checks run as you type;
+- reject an edit with a note for Claude;
+- switch between the editor, an author and Claude itself;
+- approve and apply, then roll back;
+- simulate a colleague editing a post mid-review.
 
-![Claude's session, with every MCP tool call](docs/screenshots/session.png)
+![Overview with site health and the review waiting](docs/screenshots/overview.png)
+
+## Smart parts
+
+- **Site health with a forecast.** A 0 to 100 score that weighs every finding by severity. The overview shows today's score and the score after the edits you've accepted (62 → 87 on the demo site), and it updates as you decide.
+- **Links for posts nobody links to.** For an orphan post, the server finds published pages that already mention it in plain text and proposes the link there, never inside an existing link or a heading. A "needs a person" problem becomes a one-click proposal.
+- **Rewrite instead of reject.** Editors can change Claude's alt text, title or meta description. The same checks that judged Claude's draft run live on theirs: length, keyword stuffing, numbers the article doesn't contain, and keeping the original's main words.
+- **See the effect, not the HTML.** Titles and descriptions show as a Google result, before and after. Alt text shows as what VoiceOver will say. Link changes show as readers will see them, and each new link is checked to resolve.
+- **Per-edit decisions, partial apply.** Accept nine edits and reject one. The rejected edit is never written, and its note goes back to Claude through `get_change_set`.
+- **Policy.** Editors protect pages Claude may never touch, cap the size of a change set, and switch the server to read-only. Edits already proposed for a page that becomes protected can only be rejected.
 
 ## What Claude can do through it
 
@@ -56,14 +71,14 @@ Python 3.9+ and the standard library only. No API key is needed: Claude's drafts
 }
 ```
 
-Reviewers use the console with their own application password: `python -m wpmcp console list|show|approve|reject|apply|rollback CS-1`. The live demo is the same console as a web page.
+Reviewers use the console with their own application password: `python -m wpmcp console list|show|approve|reject|apply|rollback CS-1`. The live demo shows the same review flow as a web page.
 
 ## How it works
 
 - `wpmcp/server.py`: the MCP server, JSON-RPC 2.0 over stdio, with `initialize`, `tools/list`, `tools/call`, resources and prompts. Errors come back as tool errors, never a crash.
 - `wpmcp/wp.py`: WordPress REST client with application passwords and pagination.
-- `wpmcp/audit.py`: every check, with evidence.
-- `wpmcp/changes.py`: change sets, approval rules, the stale check, apply and rollback.
+- `wpmcp/audit.py`: every check with evidence, the health score and the internal link finder.
+- `wpmcp/changes.py`: change sets, per-edit decisions and rewrites, approval rules, the policy, the stale check, partial apply and rollback.
 - `wpmcp/drafts.py`: Claude's drafts and the checks on them.
 - `wpmcp/fixture.py`: the demo site, served over a small copy of the WordPress REST API. It has the same paths, fields, Basic auth, roles, error codes and revisions, so tests run the real client over real HTTP.
 - `wpmcp/evals.py`: scores the audit on the planted problems (all found, no false alarms). It also tries every way around approval: Claude approving itself, an author approving others' posts, applying unapproved sets, editing or publishing directly with Claude's credentials, deleting, and applying after someone else edited the post.
@@ -71,15 +86,15 @@ Reviewers use the console with their own application password: `python -m wpmcp 
 ## Design choices
 
 - **Approval outside the model's reach.** Approval happens in a different place (the console), by a different identity (the editor's application password). The model never sees a button it could press.
-- **A review room, not a dashboard.** The console is built like a code review for content: a list of edits, a word-level diff, a Google result preview for titles and descriptions, and what a screen reader will say for alt text.
+- **A review room, not a dashboard.** The console is built like a careful code review for content. Edits are grouped by what they affect, decisions sit at the bottom of every edit, the context (Google, screen reader, link check, your permission) is on the right, and the keyboard does everything: J and K to move, A to accept, R to reject, E to rewrite, ⌘K to jump.
 - **Show the real protocol.** The demo's session is not a mock-up: it is the recorded JSON-RPC exchange with this server.
 
 ## Screenshots
 
 | | |
 |---|---|
-| ![Review with Google preview](docs/screenshots/review.png) | ![Content diff](docs/screenshots/diff.png) |
-| ![Audit](docs/screenshots/audit.png) | ![Evals](docs/screenshots/evals.png) |
+| ![Review with live checks and a Google preview](docs/screenshots/review.png) | ![A new internal link, as readers will see it](docs/screenshots/link.png) |
+| ![A page with its problems pinned and its history](docs/screenshots/page.png) | ![Claude's session, every MCP tool call](docs/screenshots/session.png) |
 
 ## License
 

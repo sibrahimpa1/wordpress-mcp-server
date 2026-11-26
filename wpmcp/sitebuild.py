@@ -35,6 +35,7 @@ def payload():
         "site": SITE, "users": users, "posts": POSTS, "media": MEDIA, "checks": CHECKS,
         "init": s["init"], "tools": s["tools"], "transcript": s["transcript"],
         "findings": audit_result["findings"], "sets": store.data["sets"], "log": store.data["log"], "evals": ev,
+        "policy": store.data["policy"],
     }, url)
 
 
