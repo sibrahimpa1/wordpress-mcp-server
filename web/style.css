@@ -258,3 +258,14 @@ input[type=range]{accent-color:var(--accent)}
 .article .dup{position:relative;outline:2px dashed var(--bad);outline-offset:6px;border-radius:4px;margin:10px 0 18px}
 .article .dup .pin{top:-14px;left:auto;right:0}
 .article .dup h1{margin:0}
+/* Delivery and Admin */
+.kpis.k5{grid-template-columns:repeat(5,minmax(0,1fr))}
+.grid2.g2,.card.g2{margin-top:16px}.grid2.g2{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}.grid2.g2>*{min-width:0}
+.card.p{padding:16px 18px}
+table.dl td{vertical-align:top}
+th.c,td.c{text-align:center} td.n,th.n{text-align:right}
+.okc{color:var(--ok)} .badc{color:var(--bad)}
+.jr{padding:7px 0;border-top:1px solid var(--line, #eee);font-size:13px}
+.ar{display:grid;grid-template-columns:80px 170px 1fr 96px;gap:10px;padding:7px 0;border-top:1px solid var(--line, #eee);font-size:13px}
+.slack{margin-top:10px;border-left:3px solid #4a154b;padding:6px 10px;font-size:12.5px;background:var(--sunk)}
+pre.logs{margin:0;font:11px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all}

@@ -1,3 +1,7 @@
-# The server itself uses only the standard library.
+# The MCP server itself uses only the standard library.
 pytest>=7
+# The service API (wpmcp/api.py)
+fastapi<0.130
+httpx<0.29
+uvicorn<0.40
 # Live drafts: anthropic>=1,<2

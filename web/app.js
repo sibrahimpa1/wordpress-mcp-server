@@ -38,6 +38,8 @@
     policy: '<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>',
     activity: '<svg viewBox="0 0 24 24"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>',
     evals: '<svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-6M22 20H2"/></svg>',
+    delivery: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    admin: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>',
   };
 
   // ---------- rules (mirror wpmcp/changes.py and wpmcp/drafts.py) ----------
@@ -249,7 +251,7 @@
   function sidebar() {
     var h = health(), waiting = S.sets.filter(function (s) { return s.status === "proposed" || s.status === "approved"; }).length;
     var nav = [["", [["overview", "Overview"]]], ["Review", [["review", "Change sets", waiting]]], ["Site", [["audit", "Audit", h.open.length], ["site", "Pages"]]],
-      ["Claude", [["session", "Session"], ["policy", "Tools & policy"]]], ["Records", [["activity", "Activity"], ["evals", "Evals"]]]];
+      ["Claude", [["session", "Session"], ["policy", "Tools & policy"]]], ["Records", [["delivery", "Delivery"], ["activity", "Activity"], ["evals", "Evals"], ["admin", "Admin"]]]];
     var out = '<aside class="side"><div class="brand"><div class="logo">P</div><div><b>Proofroom</b><small>Review room for Claude on WordPress</small></div></div>' +
       '<a class="sitecard" href="#audit">' + ring(h.now, h.next, 44) + '<div><div class="t">' + esc(D.site.name) + '</div><div class="u">kestrel-outdoor.example</div></div></a><nav class="nav">';
     nav.forEach(function (g) {
@@ -528,7 +530,8 @@
 
   // ---------- render ----------
   function render() {
-    var v = { overview: overview, review: review, audit: auditView, site: siteView, session: session, policy: policy, activity: activity, evals: evals }[S.route] || overview;
+    var v = { overview: overview, review: review, audit: auditView, site: siteView, session: session, policy: policy, activity: activity, evals: evals,
+      delivery: function () { return window.ProofOps.delivery(D, head, esc); }, admin: function () { return window.ProofOps.admin(D, head, esc); } }[S.route] || overview;
     $("#app").innerHTML = sidebar() + '<main class="main">' + v() + "</main>";
     var ta = $("#ed");
     if (ta) ta.addEventListener("input", function () {

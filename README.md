@@ -1,4 +1,4 @@
-# Proofroom: a WordPress MCP server where every change waits for an editor
+# Proofroom: WordPress AI content and SEO automation, where every change waits for an editor
 
 An MCP server that connects Claude (Desktop, Code or any MCP client) to a WordPress site through the REST API. Claude can read posts and pages, audit them for SEO and accessibility problems, propose fixes and edits, and create drafts. It cannot approve, apply, publish or delete anything. Every proposal becomes a change set. In the review console, an editor accepts, rewrites or rejects each edit, sees how it will look in Google or to a screen reader, and applies what they accepted with their own WordPress permissions. A site health score shows what the review will change, and every change can be rolled back.
 
@@ -10,7 +10,9 @@ The demo shows a real session: Claude's tool calls were replayed through this se
 - reject an edit with a note for Claude;
 - switch between the editor, an author and Claude itself;
 - approve and apply, then roll back;
-- simulate a colleague editing a post mid-review.
+- simulate a colleague editing a post mid-review;
+- open **Delivery** to see the approved edits wait for the evening write window, retry through a WordPress outage, get read back, and one reverted because a plugin changed it on save;
+- open **Admin** for jobs, retries, roles, integrations, the audit chain and logs.
 
 ![Overview with site health and the review waiting](docs/screenshots/overview.png)
 
@@ -22,6 +24,26 @@ The demo shows a real session: Claude's tool calls were replayed through this se
 - **See the effect, not the HTML.** Titles and descriptions show as a Google result, before and after. Alt text shows as what VoiceOver will say. Link changes show as readers will see them, and each new link is checked to resolve.
 - **Per-edit decisions, partial apply.** Accept nine edits and reject one. The rejected edit is never written, and its note goes back to Claude through `get_change_set`.
 - **Policy.** Editors protect pages Claude may never touch, cap the size of a change set, and switch the server to read-only. Edits already proposed for a page that becomes protected can only be rejected.
+
+## The service
+
+Behind the console is a small production-shaped service (`wpmcp/service.py`, `wpmcp/platform/`):
+
+- **Applying is a set of jobs.** One job per accepted edit, keyed by change set, edit and the approved text, so a retry or a second click writes nothing twice. Every target is checked for edits since the proposal before anything is queued.
+- **A write window.** Writes wait until the window the admin sets (by default 19:00 to 23:00, outside shop hours). A WordPress 503 or 429 retries with backoff.
+- **Read back after every write.** A verify job reads the post again. If WordPress stored something other than what the editor approved (an SEO plugin trimmed it, a filter stripped markup), that edit alone is reverted and the team is told in Slack. The rest of the change set stays live.
+- **A nightly audit** scores site health, keeps the history, and reports findings that are new since the night before.
+- **Roles and a hash-chained audit log**, alongside WordPress's own permissions: writes still use the approver's application password, and the agent's account is a Contributor.
+- **Adapters with mocks** for WordPress REST and Slack, **structured JSON logs**, SQLite for jobs and the audit log, and a FastAPI service for the console.
+
+![Delivery: the write window, retries, read-back and one revert](docs/screenshots/delivery.png)
+
+| Role | Can |
+|---|---|
+| Editor | Apply what they approved, roll back, run the audit |
+| Author | Apply what they approved (WordPress limits them to their own posts) |
+| Agent | Read; proposes only through MCP, never applies |
+| Admin | Run the audit, set the write window, manage the error queue |
 
 ## What Claude can do through it
 
@@ -72,6 +94,22 @@ Python 3.9+ and the standard library only. No API key is needed: Claude's drafts
 ```
 
 Reviewers use the console with their own application password: `python -m wpmcp console list|show|approve|reject|apply|rollback CS-1`. The live demo shows the same review flow as a web page.
+
+The service, with Docker:
+
+```bash
+cp .env.example .env      # WP_URL and the reviewers' application passwords
+docker compose up --build # http://localhost:8006/docs
+```
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/changesets` | Change sets with edits, decisions and read-back results (`X-User` is the WordPress login) |
+| `POST /api/changesets/{id}/apply` | Queue the approved edits for the write window |
+| `POST /api/changesets/{id}/rollback` | Queue a rollback |
+| `POST /api/audit/run`, `GET /api/health-history` | The site audit and its history |
+| `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs`, `/api/health` | Admin |
+| `POST /api/errors/{job}/retry\|drop`, `PUT /api/settings/{key}`, `POST /api/worker/run` | Admin |
 
 ## How it works
 

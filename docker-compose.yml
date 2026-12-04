@@ -1,0 +1,9 @@
+services:
+  proofroom:
+    build: .
+    ports: ["8006:8000"]
+    env_file: [.env]
+    environment:
+      WPMCP_DB: /app/var/service.db
+      WPMCP_STORE: /app/var/changes.json
+    volumes: ["./var:/app/var"]
