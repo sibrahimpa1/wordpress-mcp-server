@@ -19,7 +19,7 @@ def who(url, login):
 def desk(tmp_path):
     url, site, srv = serve()
     store, t = C.Store(tmp_path / "c.json"), [1000.0]
-    s = Server(who(url, "claude-mcp")[0], store, redirects=REDIRECTS, clock=lambda: t[0])
+    s = Server(who(url, "site-agent")[0], store, redirects=REDIRECTS, clock=lambda: t[0])
     s.time = t
     yield s, store, site, url
     srv.shutdown()

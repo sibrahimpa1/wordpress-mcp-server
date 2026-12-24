@@ -211,7 +211,7 @@
       h("div", { class: "stages" }, PLACES.map(([k, l]) => h("a", { href: "#" + k, "aria-current": k === place ? "page" : null, "data-k": "nav-" + k }, l))),
       h("div", { class: "aside" }, S.demo ? h("a", { href: REPO, target: "_blank", rel: "noopener" }, "Demo data", h("span", { class: "wide" }, " on GitHub")) : btn("Sign out", () => { Desk.signOut(); signIn(); }, { class: "plain" }),
         btn("Keys", keys, { class: "plain wide", "aria-label": "Keyboard shortcuts" })));
-    return [h("main", { class: "stage " + place, tabindex: "-1" }, body), bar];
+    return [bar, h("main", { class: "stage " + place, tabindex: "-1" }, body)];
   }
   const tools = (...kids) => h("header", { class: "tools" }, kids);
   const spacer = () => h("span", { class: "gap" });

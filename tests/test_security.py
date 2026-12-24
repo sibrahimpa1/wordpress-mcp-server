@@ -90,7 +90,7 @@ def test_unsafe_site_addresses_are_refused(url):
                                   {"type": "posts"}, {"type": "posts", "id": 102, "force": True}, {"type": "posts", "id": -1}])
 def test_tool_arguments_are_checked_against_the_schema(site, tmp_path, args):
     url, st = site
-    s = Server(who(url, "claude-mcp")[0], C.Store(tmp_path / "c.json"))
+    s = Server(who(url, "site-agent")[0], C.Store(tmp_path / "c.json"))
     before = len(st.requests)
     assert call(s, "get_content", **args)["error"]["code"] == -32602
     assert len(st.requests) == before
@@ -114,7 +114,7 @@ def test_schema_check_covers_nested_lists():
                                   '<svg/onload=alert(1)>', '<SCRIPT >x</SCRIPT>', '<form action="//x"></form>', '<p\nonclick="x()">y</p>'])
 def test_active_html_is_never_proposed(site, tmp_path, html):
     url, wp_site = site
-    s = Server(who(url, "claude-mcp")[0], C.Store(tmp_path / "c.json"))
+    s = Server(who(url, "site-agent")[0], C.Store(tmp_path / "c.json"))
     old = wp_site.posts[105]["content"]
     r = call(s, "propose_edit", type="posts", id=105, content=old + html, reason="x")
     assert r["result"]["isError"] and "can't be proposed" in r["result"]["content"][0]["text"]
@@ -137,7 +137,7 @@ def test_the_proposer_is_whoever_the_server_signs_in_as(site, tmp_path):
 
 
 def test_the_same_edits_are_not_proposed_twice(site, tmp_path):
-    s = Server(who(site[0], "claude-mcp")[0], C.Store(tmp_path / "c.json"))
+    s = Server(who(site[0], "site-agent")[0], C.Store(tmp_path / "c.json"))
     call(s, "propose_fixes", title="x")
     r = call(s, "propose_fixes", title="again")
     assert r["result"]["isError"] and "CS-1" in r["result"]["content"][0]["text"] and len(s.store.data["sets"]) == 1
@@ -147,7 +147,7 @@ def test_the_same_edits_are_not_proposed_twice(site, tmp_path):
 
 def test_bad_messages_do_not_end_the_server(site):
     url, _ = site
-    env = {**os.environ, "WP_URL": url, "WP_USER": "claude-mcp", "WP_APP_PASSWORD": USERS["claude-mcp"][0]}
+    env = {**os.environ, "WP_URL": url, "WP_USER": "site-agent", "WP_APP_PASSWORD": USERS["site-agent"][0]}
     lines = ["5", "[]", "null", '"x"', "{nope", '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":[1]}', '{"jsonrpc":"2.0","id":8,"method":"ping"}']
     p = subprocess.run([sys.executable, "-m", "wpmcp", "serve"], input="\n".join(lines) + "\n", capture_output=True, text=True, env=env, cwd=ROOT, timeout=30)
     out = [json.loads(x) for x in p.stdout.splitlines()]
@@ -159,7 +159,7 @@ def test_oversized_lines_are_skipped():
 
 
 def test_internal_errors_do_not_leak(site, tmp_path, capsys):
-    s = Server(who(site[0], "claude-mcp")[0], C.Store(tmp_path / "c.json"))
+    s = Server(who(site[0], "site-agent")[0], C.Store(tmp_path / "c.json"))
     s.wp.me = lambda: 1 / 0
     r = call(s, "site_overview")
     assert "ZeroDivision" not in json.dumps(r) and r["error"]["code"] == -32603
@@ -170,7 +170,7 @@ def test_internal_errors_do_not_leak(site, tmp_path, capsys):
 
 def test_an_author_cannot_decide_other_peoples_edits(site, tmp_path):
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     _, ivo = who(url, "ivo")
     store = C.Store(tmp_path / "c.json")
     cs = C.propose(store, mcp, findings(mcp), "x")
@@ -183,7 +183,7 @@ def test_an_author_cannot_decide_other_peoples_edits(site, tmp_path):
     with pytest.raises(C.Refused):
         C.reject(store, cs["id"], ivo)
     with pytest.raises(C.Refused):
-        C.reject(store, cs["id"], dict(mcp.me(), login="claude-mcp"))
+        C.reject(store, cs["id"], dict(mcp.me(), login="site-agent"))
     with pytest.raises(C.Refused, match="no item"):
         C.revise_item(store, mcp, cs["id"], 99, ivo, "x")
 
@@ -193,7 +193,7 @@ def test_an_author_cannot_decide_other_peoples_edits(site, tmp_path):
 def test_two_stores_on_one_file_keep_both_changes(site, tmp_path):
     """The MCP server and the service each kept their own copy and the last save won."""
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     _, mara = who(url, "mara")
     a, b = C.Store(tmp_path / "c.json"), C.Store(tmp_path / "c.json")
     f = findings(mcp)
@@ -218,7 +218,7 @@ def test_parallel_writers_lose_nothing(tmp_path):
 
 def test_direct_apply_puts_back_earlier_edits_when_one_fails(site, tmp_path):
     url, wp_site = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     w, mara = who(url, "mara")
     store = C.Store(tmp_path / "c.json")
     cs = C.propose(store, mcp, findings(mcp), "x")
@@ -238,7 +238,7 @@ def test_direct_apply_puts_back_earlier_edits_when_one_fails(site, tmp_path):
 
 def test_direct_apply_resumes_after_a_crash(site, tmp_path):
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     w, mara = who(url, "mara")
     store = C.Store(tmp_path / "c.json")
     cs = C.propose(store, mcp, findings(mcp), "x")
@@ -303,7 +303,7 @@ def test_images_past_the_first_hundred_are_seen(site):
 
 def test_links_with_fragments_hosts_and_files_are_read_correctly(site):
     url, wp_site = site
-    w = who(url, "claude-mcp")[0]
+    w = who(url, "site-agent")[0]
     host = "https://kestrel-outdoor.example"
     wp_site.posts[105]["content"] += (f'<p><a href="/blog/tent-care-guide/#drying">a</a> <a href="{host}/blog/tent-care-guide">b</a> '
                                       f'<a href="/wp-content/uploads/size-chart.pdf">c</a> <a href="https://other.example/gone/">d</a> <a href="{host}/blog/nope/">e</a></p>')
@@ -404,9 +404,9 @@ def test_api_roles(api):
     c, _ = api
     for path in ("/api/jobs", "/api/audit", "/api/logs", "/api/errors"):
         assert c.get(path, headers=as_user("ivo")).status_code == 403
-        assert c.get(path, headers=as_user("claude-mcp")).status_code == 403
+        assert c.get(path, headers=as_user("site-agent")).status_code == 403
         assert c.get(path, headers=as_user("mara")).status_code == 200
-    assert c.post("/api/worker/run", headers=as_user("claude-mcp")).status_code == 403
+    assert c.post("/api/worker/run", headers=as_user("site-agent")).status_code == 403
     assert c.put("/api/settings/verify", json={"value": False}, headers=as_user("mara")).status_code == 403
     assert c.put("/api/settings/verify", json={"value": "off"}, headers=as_user("nadia")).status_code == 409
     assert c.post("/api/errors/999/retry", headers=as_user("nadia")).status_code == 404

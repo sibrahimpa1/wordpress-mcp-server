@@ -22,7 +22,7 @@ def open_window(svc):
 def gaiters(svc, store):
     """A second change set, on the page the first one is about to link to."""
     old = svc.wp("mara").get("posts", 110)["content"]["raw"]
-    cs = C.edit_proposal(store, svc.wp("claude-mcp"), "posts", 110, {"content": old.replace("35 euros", "39 euros")}, "price")["id"]
+    cs = C.edit_proposal(store, svc.wp("site-agent"), "posts", 110, {"content": old.replace("35 euros", "39 euros")}, "price")["id"]
     C.approve(store, cs, svc.person("mara"))
     return cs
 
@@ -157,7 +157,7 @@ def test_held_edit_becomes_a_follow_up(env):  # noqa: F811
 def test_bundles_refuse_two_edits_of_the_same_field(env):  # noqa: F811
     svc, store, _ = env
     a = approve_all(svc, store)
-    b = C.edit_proposal(store, svc.wp("claude-mcp"), "posts", 108, {"title": "Ultralight Packing for Three Days"}, "x")["id"]
+    b = C.edit_proposal(store, svc.wp("site-agent"), "posts", 108, {"title": "Ultralight Packing for Three Days"}, "x")["id"]
     C.approve(store, b, svc.person("mara"))
     with pytest.raises(C.Refused, match="both change the title"):
         svc.release("mara", [a, b])
@@ -211,7 +211,7 @@ def test_review_and_release_over_the_api(env):  # noqa: F811
     from wpmcp.api import make_app
     svc, store, s = env
     open_window(svc)
-    c, mara, ivo, nadia, bot = TestClient(make_app(svc, TOKENS)), as_user("mara"), as_user("ivo"), as_user("nadia"), as_user("claude-mcp")
+    c, mara, ivo, nadia, bot = TestClient(make_app(svc, TOKENS)), as_user("mara"), as_user("ivo"), as_user("nadia"), as_user("site-agent")
     at = "/api/changesets/CS-1"
     st = c.get("/api/state", headers=mara).json()
     assert st["me"] == "mara" and len(st["posts"]) == 11 and st["sets"][0]["id"] == "CS-1" and st["calls"] and st["chain"]["ok"]

@@ -25,7 +25,7 @@ USERS = {
                                      "capabilities": {"edit_posts": True, "edit_others_posts": True, "edit_pages": True, "edit_others_pages": True, "publish_posts": True, "upload_files": True}}),
     "ivo": ("ivo-app-pass-0002", {"id": 3, "name": "Ivo Berg", "roles": ["author"],
                                    "capabilities": {"edit_posts": True, "edit_others_posts": False, "edit_pages": False, "edit_others_pages": False, "publish_posts": True, "upload_files": True}}),
-    "claude-mcp": ("mcp-app-pass-0003", {"id": 4, "name": "MCP agent", "roles": ["contributor"],
+    "site-agent": ("mcp-app-pass-0003", {"id": 4, "name": "MCP agent", "roles": ["contributor"],
                                           "capabilities": {"edit_posts": True, "edit_others_posts": False, "edit_pages": False, "edit_others_pages": False, "publish_posts": False, "upload_files": False}}),
     "nadia": ("nadia-app-pass-0004", {"id": 5, "name": "Nadia Sato", "roles": ["administrator"],
                                        "capabilities": {"edit_posts": True, "edit_others_posts": True, "edit_pages": True, "edit_others_pages": True, "publish_posts": True, "upload_files": True}}),

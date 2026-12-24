@@ -84,7 +84,7 @@ def session(store_path=None, quiet=False):
     store_path = store_path or os.path.join(tmp, "changes.json")
     red = os.path.join(tmp, "redirects.json")
     Path(red).write_text(json.dumps(REDIRECTS))
-    c = Client({"WP_URL": url, "WP_USER": "claude-mcp", "WP_APP_PASSWORD": USERS["claude-mcp"][0], "WPMCP_STORE": store_path, "WPMCP_REDIRECTS": red})
+    c = Client({"WP_URL": url, "WP_USER": "site-agent", "WP_APP_PASSWORD": USERS["site-agent"][0], "WPMCP_STORE": store_path, "WPMCP_REDIRECTS": red})
     script = json.loads((Path(__file__).parent / "session.json").read_text())
     transcript = []
     init = c.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "replay", "version": "1"}})

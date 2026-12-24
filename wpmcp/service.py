@@ -39,7 +39,7 @@ from .wp import WP, WPError
 log = logging.getLogger("wpmcp")
 
 USERS = {"mara": {"name": "Mara Lind", "role": "Editor"}, "ivo": {"name": "Ivo Berg", "role": "Author"},
-         "claude-mcp": {"name": "MCP agent", "role": "Agent"}, "nadia": {"name": "Nadia Sato", "role": "Admin"}}
+         "site-agent": {"name": "MCP agent", "role": "Agent"}, "nadia": {"name": "Nadia Sato", "role": "Admin"}}
 PERMISSIONS = {
     "changeset.apply": ["Editor", "Author"], "changeset.rollback": ["Editor"], "release.now": ["Editor"], "release.cancel": ["Editor", "Admin"], "audit.run": ["Editor", "Admin"],
     "review": ["Editor", "Author", "Admin"], "policy.edit": ["Editor", "Admin"],
@@ -700,7 +700,7 @@ def demo_run(session=None):
             C.decide_item(store, cs, it["n"], mara, "accepted")
     C.approve(store, cs, mara, "Checked the diffs; item 4 stays out.")
     attempt(svc.apply, "ivo", cs)                                    # not the approver
-    attempt(svc.apply, "claude-mcp", cs)                             # the agent never applies
+    attempt(svc.apply, "site-agent", cs)                             # the agent never applies
     svc.apply("mara", cs)
     attempt(svc.apply, "mara", cs)                                   # double click: already scheduled
 

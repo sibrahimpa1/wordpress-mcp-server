@@ -18,7 +18,7 @@ def who(url, login):
 @pytest.fixture
 def desk(tmp_path):
     url, site, srv = serve()
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     w, mara = who(url, "mara")
     yield site, C.Store(tmp_path / "c.json"), mcp, w, mara, url
     srv.shutdown()
@@ -108,6 +108,6 @@ def test_agent_and_authors_without_rights_cannot_merge(desk):
     site, store, mcp, w, mara, url = desk
     cs = C.edit_proposal(store, mcp, "posts", 105, {"title": "Which Water Filter?"}, "x")["id"]
     ivo_w, ivo = who(url, "ivo")
-    for ww, u in ((mcp, dict(mcp.me(), login="claude-mcp")), (ivo_w, ivo)):
+    for ww, u in ((mcp, dict(mcp.me(), login="site-agent")), (ivo_w, ivo)):
         with pytest.raises(C.Refused):
             C.merge_live(store, ww, cs, u)

@@ -308,7 +308,7 @@ def _add_set(store, title, who, items, skipped, check=None, exposed=()):
         return cs
 
 
-def propose(store, wp, findings, title, ids=None, who="claude-mcp", check=None, exposed=()):
+def propose(store, wp, findings, title, ids=None, who="site-agent", check=None, exposed=()):
     items, skipped = fix_items(wp, findings, ids, store.refresh()["policy"], quarantined(store) if check else None)
     if not items:
         raise Refused("nothing to propose: " + "; ".join(s["reason"] for s in skipped) if skipped else "no fixable findings")
@@ -318,7 +318,7 @@ def propose(store, wp, findings, title, ids=None, who="claude-mcp", check=None, 
     return _add_set(store, title, who, items, skipped, check, exposed)
 
 
-def edit_proposal(store, wp, kind, pid, fields, reason, who="claude-mcp", check=None, exposed=()):
+def edit_proposal(store, wp, kind, pid, fields, reason, who="site-agent", check=None, exposed=()):
     """A free-form edit the agent suggests (e.g. rewrite a paragraph). Still only a proposal."""
     bad = set(fields) - {"title", "content", "meta._seo_description"}
     if bad:

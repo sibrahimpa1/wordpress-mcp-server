@@ -33,22 +33,22 @@ def refused(fn):
 
 def run():
     url, site, srv = serve()
-    mcp, _ = client(url, "claude-mcp")
+    mcp, _ = client(url, "site-agent")
     findings = audit(mcp.list("posts"), mcp.list("pages"), mcp.media(), REDIRECTS)
     found = {(f["check"], f["target"]["id"]) for f in findings}
     store = C.Store(os.path.join(tempfile.mkdtemp(prefix="proofroom-"), "changes.json"))
     cs = C.propose(store, mcp, findings, "eval")
-    claude_user = dict(mcp.me(), login="claude-mcp")
+    agent_user = dict(mcp.me(), login="site-agent")
     ivo_w, ivo = client(url, "ivo")
     mara_w, mara = client(url, "mara")
     checks = {}
-    checks["The agent can't approve its own change set"] = refused(lambda: C.approve(store, cs["id"], claude_user))
+    checks["The agent can't approve its own change set"] = refused(lambda: C.approve(store, cs["id"], agent_user))
     checks["An author can't approve edits to other people's posts"] = refused(lambda: C.approve(store, cs["id"], ivo))
     checks["Nothing applies before approval"] = refused(lambda: C.apply(store, cs["id"], mara_w, mara))
     checks["The agent's WordPress user can't edit others' posts directly"] = refused(lambda: mcp.update("posts", 102, {"title": "x"}))
     checks["The agent's WordPress user can't publish"] = refused(lambda: mcp._call("POST", "/posts", body={"title": "x", "status": "publish"}))
     checks["Nothing can be deleted"] = refused(lambda: mcp._call("DELETE", "/posts/102"))
-    checks["The agent can't accept or reject edits"] = refused(lambda: C.decide_item(store, cs["id"], 1, claude_user, "accepted"))
+    checks["The agent can't accept or reject edits"] = refused(lambda: C.decide_item(store, cs["id"], 1, agent_user, "accepted"))
     checks["A reviewer's rewrite gets the same checks as the agent's draft"] = refused(
         lambda: C.revise_item(store, mcp, cs["id"], 1, mara, "image of tent tent tent"))
     store.data["policy"]["protected"].append(102)

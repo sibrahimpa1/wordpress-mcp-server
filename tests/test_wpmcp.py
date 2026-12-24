@@ -33,10 +33,10 @@ def findings(w):
 def test_client_auth_and_errors(site):
     url, _ = site
     with pytest.raises(WPError) as e:
-        WP(url, "claude-mcp", "wrong").me()
+        WP(url, "site-agent", "wrong").me()
     assert e.value.status == 401 and e.value.code == "rest_not_logged_in"
     with pytest.raises(WPError) as e:
-        WP(url, "claude-mcp", USERS["claude-mcp"][0]).get("posts", 9999)
+        WP(url, "site-agent", USERS["site-agent"][0]).get("posts", 9999)
     assert e.value.status == 404
 
 
@@ -51,7 +51,7 @@ def test_client_pages_through_results(site):
 
 def test_audit_finds_every_planted_problem_and_nothing_else(site):
     url, _ = site
-    f = findings(who(url, "claude-mcp")[0])
+    f = findings(who(url, "site-agent")[0])
     assert {(x["check"], x["target"]["id"]) for x in f} == evals.PLANTED
     assert len(f) == evals.PLANTED_COUNT
     assert all(x["evidence"] for x in f)
@@ -59,7 +59,7 @@ def test_audit_finds_every_planted_problem_and_nothing_else(site):
 
 def test_drafts_are_not_audited(site):
     url, _ = site
-    assert all(x["target"]["id"] != 112 for x in findings(who(url, "claude-mcp")[0]))
+    assert all(x["target"]["id"] != 112 for x in findings(who(url, "site-agent")[0]))
 
 
 # --- drafts --------------------------------------------------------------------
@@ -86,7 +86,7 @@ def test_title_check():
 
 def test_full_flow_propose_approve_apply_rollback(site):
     url, wp_site = site
-    mcp, claude = who(url, "claude-mcp")
+    mcp, claude = who(url, "site-agent")
     mara_w, mara = who(url, "mara")
     store = C.Store(tempfile.mktemp())
     cs = C.propose(store, mcp, findings(mcp), "test")
@@ -105,7 +105,7 @@ def test_full_flow_propose_approve_apply_rollback(site):
 
 def test_high_risk_needs_an_editor(site):
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     store = C.Store(tempfile.mktemp())
     f = [x for x in findings(mcp) if x["check"] == "noindex_important"]
     cs = C.propose(store, mcp, f, "noindex")
@@ -117,7 +117,7 @@ def test_high_risk_needs_an_editor(site):
 
 def test_author_can_approve_own_post(site):
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     ivo_w, ivo = who(url, "ivo")
     store = C.Store(tempfile.mktemp())
     f = [x for x in findings(mcp) if x["check"] == "broken_internal_link"]  # post 103 belongs to Ivo
@@ -128,7 +128,7 @@ def test_author_can_approve_own_post(site):
 
 def test_reject_and_rollback_conflict(site):
     url, wp_site = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     mara_w, mara = who(url, "mara")
     store = C.Store(tempfile.mktemp())
     f = findings(mcp)
@@ -146,7 +146,7 @@ def test_reject_and_rollback_conflict(site):
 
 def test_free_form_edit_limits(site):
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     store = C.Store(tempfile.mktemp())
     with pytest.raises(C.Refused):
         C.edit_proposal(store, mcp, "posts", 105, {"status": "publish"}, "go live")
@@ -156,7 +156,7 @@ def test_free_form_edit_limits(site):
 
 def test_too_many_edits_are_refused(site, monkeypatch):
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     monkeypatch.setattr(C, "MAX_ITEMS", 3)
     with pytest.raises(C.Refused, match="split it"):
         C.propose(C.Store(tempfile.mktemp()), mcp, findings(mcp), "too big")
@@ -166,7 +166,7 @@ def test_too_many_edits_are_refused(site, monkeypatch):
 
 def test_protocol_basics(site):
     url, _ = site
-    s = Server(who(url, "claude-mcp")[0], C.Store(tempfile.mktemp()))
+    s = Server(who(url, "site-agent")[0], C.Store(tempfile.mktemp()))
     init = s.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})["result"]
     assert init["protocolVersion"] and "tools" in init["capabilities"]
     assert s.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
@@ -183,7 +183,7 @@ def test_protocol_basics(site):
 
 def test_read_mode_refuses_proposals(site):
     url, _ = site
-    s = Server(who(url, "claude-mcp")[0], C.Store(tempfile.mktemp()), mode="read")
+    s = Server(who(url, "site-agent")[0], C.Store(tempfile.mktemp()), mode="read")
     r = s.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "propose_fixes", "arguments": {"title": "x"}}})
     assert r["result"]["isError"] and "read mode" in r["result"]["content"][0]["text"]
 
@@ -208,7 +208,7 @@ def test_evals_pass():
 def test_health_score_and_projection(site):
     url, _ = site
     from wpmcp.audit import score
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     mara_w, mara = who(url, "mara")
     f = findings(mcp)
     before = score(f, 14)
@@ -222,7 +222,7 @@ def test_health_score_and_projection(site):
 
 def test_orphans_get_links_from_pages_that_mention_them(site):
     url, wp_site = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     mara_w, mara = who(url, "mara")
     store = C.Store(tempfile.mktemp())
     orphans = [x for x in findings(mcp) if x["check"] == "orphan"]
@@ -246,7 +246,7 @@ def test_links_never_go_inside_existing_links_or_headings():
 
 def test_per_item_review_and_partial_apply(site):
     url, wp_site = site
-    mcp, claude = who(url, "claude-mcp")
+    mcp, claude = who(url, "site-agent")
     mara_w, mara = who(url, "mara")
     store = C.Store(tempfile.mktemp())
     cs = C.propose(store, mcp, findings(mcp), "review")
@@ -269,7 +269,7 @@ def test_per_item_review_and_partial_apply(site):
 
 def test_everything_rejected_cannot_be_approved(site):
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     _, mara = who(url, "mara")
     store = C.Store(tempfile.mktemp())
     cs = C.propose(store, mcp, [x for x in findings(mcp) if x["check"] == "h1_in_content"], "h1")
@@ -280,7 +280,7 @@ def test_everything_rejected_cannot_be_approved(site):
 
 def test_policy_protects_pages_and_limits_size(site):
     url, _ = site
-    mcp, _ = who(url, "claude-mcp")
+    mcp, _ = who(url, "site-agent")
     _, mara = who(url, "mara")
     _, ivo = who(url, "ivo")
     store = C.Store(tempfile.mktemp())

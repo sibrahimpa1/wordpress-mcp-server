@@ -69,7 +69,7 @@ def payload():
         for c, at in zip(store.data["calls"], (0, 5, 48, 161, 174)):
             c["t"] = DAY + 10 * 3600 + 120.0 + at
         store.save()
-        sessions(store, WP(url, "claude-mcp", USERS["claude-mcp"][0]))
+        sessions(store, WP(url, "site-agent", USERS["site-agent"][0]))
         ivo = WP(url, "ivo", USERS["ivo"][0])
         ivo.update("posts", 110, {"content": swap(ivo.get("posts", 110)["content"]["raw"], IVO_EDITS)})
         s["site"].posts[110]["modified"] = "2026-11-26T13:22:00"

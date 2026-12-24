@@ -7,7 +7,7 @@ from wpmcp.platform.auth import Forbidden
 from wpmcp.platform.store import Store
 from wpmcp.service import Service, demo_run
 
-TOKENS = {u: f"test-token-for-{u}-0123456789" for u in ("mara", "ivo", "claude-mcp", "nadia")}
+TOKENS = {u: f"test-token-for-{u}-0123456789" for u in ("mara", "ivo", "site-agent", "nadia")}
 
 
 def as_user(login):
@@ -97,7 +97,7 @@ def test_apply_rules(env):
         svc.apply("mara", cs)                                  # not approved
     approve_all(svc, store)
     with pytest.raises(Forbidden):
-        svc.apply("claude-mcp", cs)
+        svc.apply("site-agent", cs)
     with pytest.raises(C.Refused):
         svc.apply("ivo", cs)                                   # not the approver
     svc.apply("mara", cs)
@@ -141,7 +141,7 @@ def test_api(env):
     svc.update_setting("nadia", "write_window", [0, 24])
     cs = approve_all(svc, store, reject=(4,))
     c = TestClient(make_app(svc, TOKENS))
-    assert c.post(f"/api/changesets/{cs}/apply", headers=as_user("claude-mcp")).status_code == 403
+    assert c.post(f"/api/changesets/{cs}/apply", headers=as_user("site-agent")).status_code == 403
     assert c.post(f"/api/changesets/{cs}/apply", headers=as_user("ivo")).status_code == 409
     assert c.post(f"/api/changesets/{cs}/apply", headers=as_user("mara")).status_code == 202
     for _ in range(4):
