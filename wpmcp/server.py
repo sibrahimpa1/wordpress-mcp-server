@@ -21,7 +21,9 @@ from . import changes as C
 from .wp import WP, WPError
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.0.0"
+SUPPORTED = (PROTOCOL, "2025-03-26", "2024-11-05")
+VERSION = "2.0.0"
+MAX_LINE = 2 * 1024 * 1024
 
 GUIDELINES = """Kestrel editorial rules for AI help:
 - Never change prices, dates or product claims without a source in the article.
@@ -33,16 +35,51 @@ def schema(props, required=()):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
 
 
+TYPES = {"string": str, "integer": int, "array": list, "object": dict, "boolean": bool}
+
+
+def invalid(value, sch, at="arguments"):
+    """The first thing wrong with value under this JSON schema, or None. Covers what TOOLS uses."""
+    want = TYPES.get(sch.get("type"))
+    if want and (not isinstance(value, want) or (want is int and isinstance(value, bool))):
+        return f"{at} must be {'an' if sch['type'][0] in 'aio' else 'a'} {sch['type']}"
+    if "enum" in sch and value not in sch["enum"]:
+        return f"{at} must be one of {', '.join(map(str, sch['enum']))}"
+    if isinstance(value, str) and len(value) > sch.get("maxLength", 200_000):
+        return f"{at} is too long"
+    if isinstance(value, int) and value < sch.get("minimum", value):
+        return f"{at} must be at least {sch['minimum']}"
+    if isinstance(value, list):
+        if len(value) > sch.get("maxItems", 200):
+            return f"{at} has too many entries"
+        return next((w for w in (invalid(v, sch.get("items", {}), f"{at}[{n}]") for n, v in enumerate(value)) if w), None)
+    if isinstance(value, dict) and "properties" in sch:
+        for k in sch.get("required", []):
+            if k not in value:
+                return f"{at}.{k} is required"
+        for k, v in value.items():
+            if k not in sch["properties"]:
+                return f"{at}.{k} is not a known argument"
+            why = invalid(v, sch["properties"][k], f"{at}.{k}")
+            if why:
+                return why
+    return None
+
+
+ID = {"type": "integer", "minimum": 1}
+SHORT = {"type": "string", "maxLength": 300}
+
+
 TOOLS = [
     {"name": "site_overview", "title": "Site overview", "read": True,
      "description": "Name, URL, the MCP user's role, how many posts and pages are published, and the current mode.",
      "inputSchema": schema({})},
     {"name": "search_content", "title": "Search posts and pages", "read": True,
      "description": "Find published posts or pages by words in the title or body. Returns id, title, link and word count.",
-     "inputSchema": schema({"query": {"type": "string"}, "type": {"enum": ["posts", "pages", "any"], "default": "any"}}, ["query"])},
+     "inputSchema": schema({"query": SHORT, "type": {"enum": ["posts", "pages", "any"], "default": "any"}}, ["query"])},
     {"name": "get_content", "title": "Read one post or page", "read": True,
      "description": "Full raw content, title, meta description and last modified time of one post or page.",
-     "inputSchema": schema({"type": {"enum": ["posts", "pages"]}, "id": {"type": "integer"}}, ["type", "id"])},
+     "inputSchema": schema({"type": {"enum": ["posts", "pages"]}, "id": ID}, ["type", "id"])},
     {"name": "audit_site", "title": "Audit content and SEO", "read": True,
      "description": "Checks every published post and page: missing alt text, broken internal links, missing or duplicate meta descriptions, "
                     "extra H1s, long or duplicate titles, old years in titles, thin content, orphan posts and menu pages hidden from search. "
@@ -52,21 +89,21 @@ TOOLS = [
      "description": "Builds a change set for the given finding ids (or all fixable ones) with before/after for every edit. For posts nobody links to, it "
                     "finds pages that already mention them and proposes the link. Protected pages are never touched. Nothing is changed "
                     "on the site: a person reviews, approves and applies it in the review console. Returns the change set id.",
-     "inputSchema": schema({"finding_ids": {"type": "array", "items": {"type": "string"}}, "title": {"type": "string"}}, ["title"])},
+     "inputSchema": schema({"finding_ids": {"type": "array", "items": SHORT}, "title": SHORT}, ["title"])},
     {"name": "propose_edit", "title": "Propose an edit to a post or page", "read": False,
      "description": "Suggest a new title, content or meta description for one post or page. Creates a change set for review; nothing goes live.",
-     "inputSchema": schema({"type": {"enum": ["posts", "pages"]}, "id": {"type": "integer"}, "title": {"type": "string"},
-                            "content": {"type": "string"}, "meta_description": {"type": "string"}, "reason": {"type": "string"}},
+     "inputSchema": schema({"type": {"enum": ["posts", "pages"]}, "id": ID, "title": SHORT,
+                            "content": {"type": "string"}, "meta_description": SHORT, "reason": {"type": "string", "maxLength": 1000}},
                            ["type", "id", "reason"])},
     {"name": "create_draft", "title": "Create a draft post", "read": False,
      "description": "Creates a new post as a draft. It cannot be published from here.",
-     "inputSchema": schema({"title": {"type": "string"}, "content": {"type": "string"}}, ["title", "content"])},
+     "inputSchema": schema({"title": SHORT, "content": {"type": "string"}}, ["title", "content"])},
     {"name": "list_change_sets", "title": "List change sets", "read": True,
      "description": "Change sets and their status: proposed, approved, applied, rejected, stale or rolled back.",
-     "inputSchema": schema({"status": {"type": "string"}})},
+     "inputSchema": schema({"status": SHORT})},
     {"name": "get_change_set", "title": "Read a change set", "read": True,
      "description": "Every edit in a change set with before/after, each reviewer decision and note (rejected edits come back here so you can learn from them), who approved it and what was applied.",
-     "inputSchema": schema({"id": {"type": "string"}}, ["id"])},
+     "inputSchema": schema({"id": SHORT}, ["id"])},
 ]
 
 
@@ -90,6 +127,9 @@ class Server:
             if name in {t["name"] for t in TOOLS}:
                 raise C.Refused(f"{name} is turned off: the server runs in {self.mode} mode")
             raise RpcError(-32602, f"Unknown tool: {name}")
+        why = invalid(args, next(t for t in TOOLS if t["name"] == name)["inputSchema"])
+        if why:
+            raise RpcError(-32602, why)
         wp = self.wp
         if name == "site_overview":
             me = wp.me()
@@ -119,7 +159,7 @@ class Server:
         if name == "propose_fixes":
             if not self.last_audit:
                 self.call("audit_site", {})
-            cs = C.propose(self.store, wp, self.last_audit, args["title"], ids=args.get("finding_ids"))
+            cs = C.propose(self.store, wp, self.last_audit, args["title"], ids=args.get("finding_ids"), who=wp.user)
             fixed = {x for it in cs["items"] for x in str(it["finding"]).split(", ")}
             n = len(wp.list("posts")) + len(wp.list("pages"))
             return {"change_set": cs["id"], "edits": len(cs["items"]), "skipped": cs["skipped"], "status": cs["status"],
@@ -127,28 +167,37 @@ class Server:
                     "next": "A person reviews and approves this in the review console. Nothing has changed on the site."}
         if name == "propose_edit":
             fields = {k2: args[k1] for k1, k2 in (("title", "title"), ("content", "content"), ("meta_description", "meta._seo_description")) if k1 in args}
-            cs = C.edit_proposal(self.store, wp, args["type"], args["id"], fields, args["reason"])
+            cs = C.edit_proposal(self.store, wp, args["type"], args["id"], fields, args["reason"], who=wp.user)
             return {"change_set": cs["id"], "edits": len(cs["items"]), "status": cs["status"]}
         if name == "create_draft":
+            what = C.active_html("", args["content"])
+            if what:
+                raise C.Refused(f"the draft contains {what}, which can't be saved from here")
             p = wp.create_draft("posts", args["title"], args["content"])
-            self.store.log("claude-mcp", "created draft", post=p["id"])
-            self.store.save()
+            with self.store.tx():
+                self.store.log(wp.user, "created draft", post=p["id"])
+                self.store.save()
             return {"id": p["id"], "status": p["status"], "link": p["link"], "note": "Saved as a draft. Publishing is done in WordPress by a person."}
         if name == "list_change_sets":
             return {"change_sets": [{"id": s["id"], "title": s["title"], "status": s["status"], "edits": len(s["items"]), "risk": s["risk"]}
-                                    for s in self.store.data["sets"] if not args.get("status") or s["status"] == args["status"]]}
+                                    for s in self.store.refresh()["sets"] if not args.get("status") or s["status"] == args["status"]]}
         if name == "get_change_set":
             return self.store.get(args["id"])
         raise RpcError(-32602, f"Unknown tool: {name}")
 
     # ---------------------------------------------------------------- protocol
     def handle(self, msg):
+        if not isinstance(msg, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
         if "id" not in msg:  # notification
             return None
         mid, method, params = msg["id"], msg.get("method"), msg.get("params") or {}
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "params must be an object"}}
         try:
             if method == "initialize":
-                result = {"protocolVersion": PROTOCOL, "serverInfo": {"name": "wordpress-mcp", "title": "WordPress (safe edits)", "version": VERSION},
+                asked = params.get("protocolVersion")
+                result = {"protocolVersion": asked if asked in SUPPORTED else PROTOCOL, "serverInfo": {"name": "wordpress-mcp", "title": "WordPress (safe edits)", "version": VERSION},
                           "capabilities": {"tools": {"listChanged": False}, "resources": {}, "prompts": {}},
                           "instructions": "Read and audit the WordPress site, then propose fixes. Every change waits for a person's approval in the review console."}
             elif method == "ping":
@@ -178,27 +227,45 @@ class Server:
             return {"jsonrpc": "2.0", "id": mid, "result": result}
         except RpcError as e:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": e.code, "message": str(e)}}
-        except Exception as e:  # never crash the stdio loop
-            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"}}
+        except Exception:  # never crash the stdio loop; the details stay in the server's own log
+            traceback.print_exc(file=sys.stderr)
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "Internal error; see the server log"}}
+
+
+def read_redirects():
+    if not os.environ.get("WPMCP_REDIRECTS"):
+        return {}
+    with open(os.environ["WPMCP_REDIRECTS"], encoding="utf-8") as f:
+        return json.load(f)
 
 
 def from_env():
-    redirects = {}
-    if os.environ.get("WPMCP_REDIRECTS"):
-        redirects = json.loads(open(os.environ["WPMCP_REDIRECTS"]).read())
     wp = WP(os.environ["WP_URL"], os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
-    return Server(wp, C.Store(os.environ.get("WPMCP_STORE", "wpmcp-changes.json")), os.environ.get("WPMCP_MODE", "propose"), redirects)
+    return Server(wp, C.Store(os.environ.get("WPMCP_STORE", "wpmcp-changes.json")), os.environ.get("WPMCP_MODE", "propose"), read_redirects())
+
+
+def read_lines(stream, limit=MAX_LINE):
+    """Lines from the client. One longer than the limit is skipped and comes back as None."""
+    while True:
+        line = stream.readline(limit)
+        if not line:
+            return
+        if len(line) == limit and not line.endswith("\n"):
+            while line and not line.endswith("\n"):
+                line = stream.readline(limit)
+            yield None
+            continue
+        yield line.strip()
 
 
 def main():
     server = from_env()
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
+    for line in read_lines(sys.stdin):
+        if line == "":
             continue
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
+            msg = json.loads(line if line is not None else "")
+        except (ValueError, RecursionError):
             out = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
             out = server.handle(msg)

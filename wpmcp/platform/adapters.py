@@ -2,7 +2,10 @@
 records calls and can be told to fail (for the demo, tests and failure drills), and a live client
 that needs the client's credentials from the environment. Live clients are thin on purpose: the
 product logic never knows which one it has."""
+import json
 import os
+import urllib.parse
+import urllib.request
 
 
 class NotConfigured(RuntimeError):
@@ -56,6 +59,20 @@ class Live(Adapter):
 
     def status(self):
         return {"name": self.name, "mode": "live", "configured": not self.missing(), "needs": list(self.env)}
+
+
+class SlackWebhook(Live):
+    """Posts to a Slack incoming webhook. The address must be Slack's, whatever the settings say."""
+
+    def request(self, op, **kw):
+        url = os.environ[self.env[0]]
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "https" or u.hostname != "hooks.slack.com":
+            raise NotConfigured("SLACK_WEBHOOK_URL must be an https://hooks.slack.com address")
+        text = kw["text"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        req = urllib.request.Request(url, data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return {"ok": r.status == 200}
 
 
 def pick(name, env, mock, live_cls=None):

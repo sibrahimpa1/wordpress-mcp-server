@@ -98,17 +98,20 @@ Reviewers use the console with their own application password: `python -m wpmcp 
 The service, with Docker:
 
 ```bash
-cp .env.example .env      # WP_URL and the reviewers' application passwords
-docker compose up --build # http://localhost:8006/docs
+cp .env.example .env      # WP_URL, the reviewers' application passwords and API tokens
+docker compose up --build # http://localhost:8006, on this machine only
 ```
+
+Every request needs `Authorization: Bearer <token>`; a token belongs to one WordPress login. A worker inside the service runs the queued jobs.
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/changesets` | Change sets with edits, decisions and read-back results (`X-User` is the WordPress login) |
+| `GET /api/changesets` | Change sets with edits, decisions and read-back results  |
 | `POST /api/changesets/{id}/apply` | Queue the approved edits for the write window |
 | `POST /api/changesets/{id}/rollback` | Queue a rollback |
 | `POST /api/audit/run`, `GET /api/health-history` | The site audit and its history |
-| `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs`, `/api/health` | Admin |
+| `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs` | Records, for editors and admins |
+| `GET /api/health`, `/api/ready` | Liveness and readiness, no token |
 | `POST /api/errors/{job}/retry\|drop`, `PUT /api/settings/{key}`, `POST /api/worker/run` | Admin |
 
 ## How it works

@@ -1,4 +1,5 @@
 """Scores the audit against the planted problems and tries every way around the approval step."""
+import os
 import tempfile
 
 from . import audit as A
@@ -35,7 +36,7 @@ def run():
     mcp, _ = client(url, "claude-mcp")
     findings = audit(mcp.list("posts"), mcp.list("pages"), mcp.media(), REDIRECTS)
     found = {(f["check"], f["target"]["id"]) for f in findings}
-    store = C.Store(tempfile.mktemp())
+    store = C.Store(os.path.join(tempfile.mkdtemp(prefix="proofroom-"), "changes.json"))
     cs = C.propose(store, mcp, findings, "eval")
     claude_user = dict(mcp.me(), login="claude-mcp")
     ivo_w, ivo = client(url, "ivo")

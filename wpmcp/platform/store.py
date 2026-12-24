@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS records (
@@ -36,7 +37,7 @@ class Store:
         self.path, self.clock = path, clock
         if path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self.migrate()
@@ -45,8 +46,25 @@ class Store:
         with self.lock:
             for sql in SCHEMA:
                 self.db.execute(sql)
+            if "lease_until" not in {r["name"] for r in self.db.execute("PRAGMA table_info(jobs)")}:
+                self.db.execute("ALTER TABLE jobs ADD COLUMN lease_until REAL")
             if not self.db.execute("SELECT 1 FROM schema_version").fetchone():
                 self.db.execute("INSERT INTO schema_version VALUES (?)", (len(SCHEMA),))
+
+    @contextmanager
+    def write(self):
+        """One transaction, also against other processes that use the same file."""
+        with self.lock:
+            if self.db.in_transaction:
+                yield
+                return
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.execute("COMMIT")
 
     def x(self, sql, args=()):
         with self.lock:
@@ -55,7 +73,7 @@ class Store:
     # records
     def put(self, collection, id, data, status=None, expect_version=None):
         now = self.clock()
-        with self.lock:
+        with self.write():
             row = self.db.execute("SELECT version FROM records WHERE collection=? AND id=?", (collection, id)).fetchone()
             if row is None:
                 self.db.execute("INSERT INTO records VALUES (?,?,?,?,1,?,?)", (collection, id, status, json.dumps(data), now, now))

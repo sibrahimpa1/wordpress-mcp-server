@@ -9,6 +9,8 @@ nightly site audit, as background jobs with roles and a hash-chained audit log.
   on its own and the editor is told why. The rest of the change set stays applied.
 - The nightly audit scores site health, keeps the history, and reports findings that are new
   since the night before.
+- Nobody's work is overwritten: right before a write, and before a revert, the live value is compared
+  with the one the editor saw. If someone changed it in between, the edit is held and left alone.
 - Every write uses the approver's own WordPress credentials, as before; the agent's account is a
   Contributor and never writes.
 """
@@ -16,10 +18,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import re
+import threading
+import time
 
 from . import audit as A
 from . import changes as C
-from .platform.adapters import Mock
+from .platform.adapters import Mock, SlackWebhook
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
 from .platform.jobs import Jobs, Permanent
@@ -32,10 +38,23 @@ USERS = {"mara": {"name": "Mara Lind", "role": "Editor"}, "ivo": {"name": "Ivo B
          "claude-mcp": {"name": "Claude (MCP)", "role": "Agent"}, "nadia": {"name": "Nadia Sato", "role": "Admin"}}
 PERMISSIONS = {
     "changeset.apply": ["Editor", "Author"], "changeset.rollback": ["Editor"], "audit.run": ["Editor", "Admin"],
-    "errors.manage": ["Admin"], "settings.edit": ["Admin"], "read": ["Editor", "Author", "Agent", "Admin"],
+    "errors.manage": ["Admin"], "settings.edit": ["Admin"], "worker.run": ["Editor", "Admin"],
+    "records.read": ["Editor", "Admin"], "read": ["Editor", "Author", "Agent", "Admin"],
 }
 DEFAULT_SETTINGS = {"write_window": [19, 23], "verify": True, "max_attempts": 4, "notify_channel": "#web-content"}
 ENV = {"WordPress REST": ["WP_URL", "WP_USER", "WP_APP_PASSWORD"], "Slack": ["SLACK_WEBHOOK_URL"], "Claude (MCP client)": ["(connects over stdio)"]}
+
+
+def _int(lo, hi):
+    return lambda v: isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+VALID = {
+    "write_window": (lambda v: isinstance(v, list) and len(v) == 2 and all(_int(0, 24)(x) for x in v) and v[0] < v[1], "two hours like [19, 23], the first earlier"),
+    "verify": (lambda v: isinstance(v, bool), "true or false"),
+    "max_attempts": (_int(1, 10), "a whole number from 1 to 10"),
+    "notify_channel": (lambda v: isinstance(v, str) and bool(re.fullmatch(r"#[a-z0-9_-]{1,80}", v)), "a channel name like #web-content"),
+}
 
 
 def h(v):
@@ -43,14 +62,16 @@ def h(v):
 
 
 class Service:
-    def __init__(self, wp_url, creds, changes, store=None, redirects=None):
+    def __init__(self, wp_url, creds, changes, store=None, redirects=None, users=None):
         """creds: login -> WordPress application password (in production, from your secret store)."""
         self.s = store or Store()
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=60)
-        self.roles = Roles(USERS, PERMISSIONS)
+        self.users = users or USERS
+        self.roles = Roles(self.users, PERMISSIONS)
         self.url, self.creds, self.cs, self.redirects = wp_url, creds, changes, redirects or {}
-        self.adapters = {"WordPress REST": Mock("WordPress REST"), "Slack": Mock("Slack"), "Claude (MCP client)": Mock("Claude (MCP client)")}
+        self.adapters = {"WordPress REST": Mock("WordPress REST"), "Slack": SlackWebhook("Slack", ["SLACK_WEBHOOK_URL"]) if os.environ.get("SLACK_WEBHOOK_URL") else Mock("Slack"),
+                         "Claude (MCP client)": Mock("Claude (MCP client)")}
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
@@ -61,21 +82,28 @@ class Service:
         self.jobs.handler("notify")(lambda p, j: self.adapters["Slack"].call("chat.postMessage", channel=self.s.setting("notify_channel"), text=p["text"]))
 
     def wp(self, login):
+        if not self.creds.get(login):
+            raise Permanent(f"no WordPress application password is configured for {login}")
         return WP(self.url, login, self.creds[login])
+
+    def _role(self, user):
+        return self.users.get(user, {}).get("role")
 
     def _require(self, user, perm):
         try:
             self.roles.require(user, perm)
         except Forbidden as e:
-            self.audit.record(user, "refused", perm, {"why": str(e)}, USERS.get(user, {}).get("role"))
+            self.audit.record(user, "refused", perm, {"why": str(e)}, self._role(user))
             raise
 
     def notify(self, text, key):
-        self.jobs.enqueue("notify", {"text": text}, key=key)
+        self._enqueue("notify", {"text": text}, key)
+
+    def _enqueue(self, kind, payload, key, delay=0.0):
+        return self.jobs.enqueue(kind, payload, key=key, delay=delay, max_attempts=self.s.setting("max_attempts"))
 
     # ---------------------------------------------------------------- apply
     def delay_to_window(self):
-        import time
         start, end = self.s.setting("write_window")
         now = self.s.clock()
         hour = time.gmtime(now).tm_hour + time.gmtime(now).tm_min / 60
@@ -92,24 +120,25 @@ class Service:
         why = (f"{cs_id} is {cs['status']}; it must be approved first" if cs["status"] != "approved" else
                "only the person who approved it can apply it" if not any(a["by"] == user for a in cs["approvals"]) else None)
         if why:
-            self.audit.record(user, "refused", "changeset.apply", {"why": why}, USERS[user]["role"])
+            self.audit.record(user, "refused", "changeset.apply", {"why": why}, self._role(user))
             raise C.Refused(why)
         wp = self.wp(user)
         for it in C.accepted(cs):
-            cur, modified = C._current(wp, it)
-            if cur != it["before"] or (it["base_modified"] and modified != it["base_modified"]):
-                cs["status"] = "stale"
-                self.cs.log(user, "stale", set=cs_id, item=it["n"])
-                self.cs.save()
-                self.audit.record(user, "changeset.stale", f"changeset:{cs_id}", {"item": it["n"]}, USERS[user]["role"])
-                raise C.Refused(f"item {it['n']} ({it['target']['title']}) changed after the proposal; nothing was queued.")
+            if C.changed_since(wp, it):
+                self.audit.record(user, "changeset.stale", f"changeset:{cs_id}", {"item": it["n"]}, self._role(user))
+                C.mark_stale(self.cs, cs_id, it, user, "queued")
         delay = self.delay_to_window()
-        cs["status"], cs["queued"] = "scheduled", {"by": user, "items": [it["n"] for it in C.accepted(cs)], "delay": delay}
-        cs.setdefault("verify", {})
-        self.cs.save()
-        for it in C.accepted(cs):
-            self.jobs.enqueue("edit.write", {"cs": cs_id, "n": it["n"], "user": user}, key=f"write:{cs_id}:{it['n']}:{h(it['after'])}", delay=delay)
-        self.audit.record(user, "changeset.scheduled", f"changeset:{cs_id}", {"items": len(C.accepted(cs)), "wait_s": delay}, USERS[user]["role"])
+        with self.cs.tx():
+            cs = self.cs.get(cs_id)
+            if cs["status"] != "approved":
+                raise C.Refused(f"{cs_id} is {cs['status']}; it must be approved first")
+            # The jobs go in first: if the process dies here, the same apply can be repeated and queues nothing twice.
+            for it in C.accepted(cs):
+                self._enqueue("edit.write", {"cs": cs_id, "n": it["n"], "user": user}, f"write:{cs_id}:{it['n']}:{h(it['after'])}", delay)
+            cs["status"], cs["queued"] = "scheduled", {"by": user, "items": [it["n"] for it in C.accepted(cs)], "delay": delay}
+            cs.setdefault("verify", {})
+            self.cs.save()
+        self.audit.record(user, "changeset.scheduled", f"changeset:{cs_id}", {"items": len(C.accepted(cs)), "wait_s": delay}, self._role(user))
         return {"queued": len(C.accepted(cs)), "wait_s": delay}
 
     def _item(self, cs, n):
@@ -118,73 +147,123 @@ class Service:
     def _write(self, p):
         cs = self.cs.get(p["cs"])
         it = self._item(cs, p["n"])
-        if it["n"] in cs["applied"]:
-            return {"skipped": "already written"}
+        if "queued" not in cs:
+            raise ConnectionError("the change set is still being queued")
+        if it["n"] in cs["applied"] or str(it["n"]) in cs["verify"]:
+            return {"skipped": "already settled"}
         self.adapters["WordPress REST"].call("write", target=it["target"]["id"], field=it["field"])
+        wp = self.wp(p["user"])
         try:
-            C._write(self.wp(p["user"]), it, it["after"])
+            cur, _ = C._current(wp, it)
+            if cur == it["after"]:
+                stored = cur  # an earlier try got through before its answer was lost
+            elif cur != it["before"]:
+                return self._hold(p, it, "Someone edited this after it was approved, so nothing was written")
+            else:
+                stored = C._write(wp, it, it["after"])
         except WPError as e:
-            if e.status in (401, 403, 404, 400):
+            if e.status in (400, 401, 403, 404):
                 raise Permanent(str(e))
             raise ConnectionError(str(e))
-        cs["status"] = "applying"
-        cs["applied"].append(it["n"])
-        self.cs.log(p["user"], "item applied", set=p["cs"], item=it["n"])
-        self.cs.save()
+        with self.cs.tx():
+            cs = self.cs.get(p["cs"])
+            cs["status"] = "applying"
+            if it["n"] not in cs["applied"]:
+                cs["applied"].append(it["n"])
+            cs.setdefault("stored", {})[str(it["n"])] = stored
+            self.cs.log(p["user"], "item applied", set=p["cs"], item=it["n"])
+            self.cs.save()
         if self.s.setting("verify"):
-            self.jobs.enqueue("edit.verify", p, key=f"verify:{p['cs']}:{it['n']}:{h(it['after'])}")
+            self._enqueue("edit.verify", p, f"verify:{p['cs']}:{it['n']}:{h(it['after'])}")
         else:
-            self._settle(cs, p["user"])
+            self._settle(p["cs"], p["user"])
         return {"written": it["n"]}
+
+    def _hold(self, p, it, why):
+        self._record(p, it, {"ok": False, "held": True, "why": why})
+        self.audit.record("system", "edit.held", f"changeset:{p['cs']}", {"item": it["n"]})
+        self.notify(f"{p['cs']} item {it['n']} ({it['target']['title']}) was not written: the page changed after approval.", f"notify:held:{p['cs']}:{it['n']}")
+        self._settle(p["cs"], p["user"])
+        return {"held": it["n"]}
+
+    def _record(self, p, it, result, undone=False):
+        with self.cs.tx():
+            cs = self.cs.get(p["cs"])
+            cs["verify"][str(it["n"])] = result
+            if undone and it["n"] in cs["applied"]:
+                cs["applied"].remove(it["n"])
+                self.cs.log("system", "item reverted", set=p["cs"], item=it["n"])
+            self.cs.save()
 
     def _verify(self, p):
         cs = self.cs.get(p["cs"])
         it = self._item(cs, p["n"])
-        cur, _ = C._current(self.wp(p["user"]), it)
-        if cur == it["after"]:
-            cs["verify"][str(it["n"])] = {"ok": True}
-        else:
-            C._write(self.wp(p["user"]), it, it["before"])
-            cs["applied"].remove(it["n"])
-            cs["verify"][str(it["n"])] = {"ok": False, "stored": cur, "why": "WordPress stored a different value than the one approved, so this edit was reverted"}
-            self.cs.log("system", "item reverted", set=p["cs"], item=it["n"])
-            self.audit.record("system", "edit.reverted", f"changeset:{p['cs']}", {"item": it["n"], "stored": h(cur), "approved": h(it["after"])})
+        wp = self.wp(p["user"])
+        try:
+            cur, _ = C._current(wp, it)
+            stored = cs.get("stored", {}).get(str(it["n"]), it["after"])
+            if cur == it["after"]:
+                result = {"ok": True}
+            elif cur == stored:
+                C._write(wp, it, it["before"])
+                result = {"ok": False, "stored": cur, "why": "WordPress stored a different value than the one approved, so this edit was reverted"}
+            elif cur == it["before"]:
+                result = {"ok": False, "stored": stored, "why": "WordPress stored a different value than the one approved, so this edit was reverted"}
+            else:
+                result = {"ok": True, "edited_since": True}  # a person is already working on it; their text stays
+        except WPError as e:
+            raise ConnectionError(str(e))
+        self._record(p, it, result, undone=not result["ok"])
+        if not result["ok"]:
+            self.audit.record("system", "edit.reverted", f"changeset:{p['cs']}", {"item": it["n"], "stored": h(result["stored"]), "approved": h(it["after"])})
             self.notify(f"{p['cs']} item {it['n']} ({it['target']['title']}) was reverted: WordPress saved something other than the approved text.",
                         f"notify:revert:{p['cs']}:{it['n']}")
-        self.cs.save()
-        self._settle(cs, p["user"])
-        return cs["verify"][str(it["n"])]
+        self._settle(p["cs"], p["user"])
+        return result
 
-    def _settle(self, cs, user):
-        done = set(cs["applied"]) | {int(n) for n, v in cs["verify"].items() if not v["ok"]}
-        if set(cs["queued"]["items"]) <= done and cs["status"] != "applied":
+    def _settle(self, cs_id, user):
+        with self.cs.tx():
+            cs = self.cs.get(cs_id)
+            done = set(cs["applied"]) | {int(n) for n, v in cs["verify"].items() if not v["ok"]}
+            if not set(cs["queued"]["items"]) <= done or cs["status"] == "applied":
+                return
             cs["status"] = "applied"
             self.cs.log(user, "applied", set=cs["id"], items=len(cs["applied"]))
             self.cs.save()
             bad = [n for n, v in cs["verify"].items() if not v["ok"]]
-            self.audit.record(user, "changeset.applied", f"changeset:{cs['id']}", {"applied": len(cs["applied"]), "reverted": bad}, USERS[user]["role"])
+        self.audit.record(user, "changeset.applied", f"changeset:{cs_id}", {"applied": len(cs["applied"]), "reverted": bad}, self._role(user))
 
     def rollback(self, user, cs_id):
         self._require(user, "changeset.rollback")
-        return self.jobs.enqueue("changeset.rollback", {"cs": cs_id, "user": user}, key=f"rollback:{cs_id}")
+        if self.cs.get(cs_id)["status"] != "applied":
+            raise C.Refused(f"{cs_id} is {self.cs.get(cs_id)['status']}; only applied change sets can be rolled back")
+        return self._enqueue("changeset.rollback", {"cs": cs_id, "user": user}, f"rollback:{cs_id}")
 
     def _rollback(self, p):
         try:
             C.rollback(self.cs, p["cs"], self.wp(p["user"]), {"login": p["user"]})
         except C.Refused as e:
             raise Permanent(str(e))
-        self.audit.record(p["user"], "changeset.rolled_back", f"changeset:{p['cs']}", None, USERS[p["user"]]["role"])
+        except WPError as e:
+            raise ConnectionError(str(e))
+        self.audit.record(p["user"], "changeset.rolled_back", f"changeset:{p['cs']}", None, self._role(p["user"]))
         return {"rolled_back": p["cs"]}
 
     # ---------------------------------------------------------------- nightly audit
     def run_audit(self, user, day):
         self._require(user, "audit.run")
-        return self.jobs.enqueue("site.audit", {"day": day}, key=f"audit:{day}")
+        return self._enqueue("site.audit", {"day": day, "user": user}, f"audit:{day}")
 
     def _audit(self, p):
-        wp = self.wp("mara")
-        posts, pages = wp.list("posts"), wp.list("pages")
-        found = A.audit(posts, pages, wp.media(), self.redirects)
+        login = p.get("user")
+        if not self.creds.get(login):  # an admin of this service may have no WordPress login of their own
+            login = next((u for u in self.users if self._role(u) == "Editor" and self.creds.get(u)), login)
+        wp = self.wp(login)
+        try:
+            posts, pages, media = wp.list("posts"), wp.list("pages"), wp.media()
+        except WPError as e:
+            raise ConnectionError(str(e))
+        found = A.audit(posts, pages, media, self.redirects, time.gmtime(self.s.clock()).tm_year)
         score = A.score(found, len(posts) + len(pages))
         keys = sorted({f"{f['check']}:{f.get('target', {}).get('id', f.get('id', ''))}" for f in found})
         prev = self.s.list("health", limit=1000)
@@ -205,12 +284,43 @@ class Service:
         self._require(user, "settings.edit")
         if k not in DEFAULT_SETTINGS:
             raise KeyError(k)
+        ok, want = VALID[k]
+        if not ok(v):
+            raise ValueError(f"{k} must be {want}")
         old = self.s.setting(k)
         self.s.set_setting(k, v)
-        self.audit.record(user, "setting.changed", f"setting:{k}", {"from": old, "to": v}, USERS[user]["role"])
+        self.audit.record(user, "setting.changed", f"setting:{k}", {"from": old, "to": v}, self._role(user))
 
     def integrations(self):
         return [dict(a.status(), env=ENV[k]) for k, a in self.adapters.items()]
+
+
+class Worker:
+    """Runs due jobs in a background thread. stop() lets the job in hand finish."""
+
+    def __init__(self, svc, interval=5.0):
+        self.svc, self.interval, self._stop = svc, interval, threading.Event()
+        self.thread = threading.Thread(target=self._loop, name="proofroom-worker", daemon=True)
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                while not self._stop.is_set() and self.svc.jobs.run_due(limit=1):
+                    pass
+            except Exception:  # noqa: BLE001 - a full disk or locked file must not end the worker
+                log.exception("worker error")
+            self._stop.wait(self.interval)
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def alive(self):
+        return self.thread.is_alive()
+
+    def stop(self, timeout=30):
+        self._stop.set()
+        self.thread.join(timeout)
 
 
 def demo_run(session=None):

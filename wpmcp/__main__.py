@@ -73,8 +73,9 @@ def session(store_path=None, quiet=False):
     """Replay the recorded Claude session (session.json) through the real server process."""
     from .fixture import REDIRECTS, USERS, serve
     url, site, srv = serve()
-    store_path = store_path or tempfile.mktemp(suffix=".json")
-    red = tempfile.mktemp(suffix=".json")
+    tmp = tempfile.mkdtemp(prefix="proofroom-")
+    store_path = store_path or os.path.join(tmp, "changes.json")
+    red = os.path.join(tmp, "redirects.json")
     Path(red).write_text(json.dumps(REDIRECTS))
     c = Client({"WP_URL": url, "WP_USER": "claude-mcp", "WP_APP_PASSWORD": USERS["claude-mcp"][0], "WPMCP_STORE": store_path, "WPMCP_REDIRECTS": red})
     script = json.loads((Path(__file__).parent / "session.json").read_text())

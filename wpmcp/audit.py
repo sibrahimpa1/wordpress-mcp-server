@@ -1,8 +1,9 @@
 """Content and SEO audit. Every finding is decided by code and carries its evidence."""
 import re
+import time
 from html import unescape
+from urllib.parse import urlsplit
 
-YEAR_NOW = 2026
 CHECKS = {
     "missing_alt": ("Image without alt text", "high", "fix"),
     "broken_internal_link": ("Internal link to a page that doesn't exist", "high", "fix"),
@@ -31,15 +32,29 @@ def links(html):
 
 
 def images(html):
-    return [(int(m.group(1)), m.group(0)) for m in re.finditer(r'<img [^>]*class="wp-image-(\d+)"[^>]*>', html)]
+    return [(int(m.group(1)), m.group(0)) for m in re.finditer(r'<img [^>]*class="[^"]*\bwp-image-(\d+)\b[^"]*"[^>]*>', html)]
 
 
 def path_of(item):
     return re.sub(r"^https?://[^/]+", "", item["link"])
 
 
-def audit(posts, pages, media, redirects=None):
+def local_path(href, host):
+    """The path an internal link opens, or None for links that leave the site or open a file."""
+    try:
+        u = urlsplit(href.strip())
+    except ValueError:
+        return None
+    if u.scheme not in ("", "http", "https") or (u.netloc and u.netloc.lower() != host) or not u.path.startswith("/"):
+        return None
+    if u.path.startswith(("/wp-content/", "/wp-admin", "/wp-json/")) or "." in u.path.rsplit("/", 1)[-1]:
+        return None
+    return u.path if u.path.endswith("/") else u.path + "/"
+
+
+def audit(posts, pages, media, redirects=None, year=None):
     """posts/pages as returned by the REST API (published only). Returns findings."""
+    year = year or time.gmtime().tm_year
     items = posts + pages
     by_path = {path_of(i): i for i in items}
     media_by_id = {m["id"]: m for m in media}
@@ -59,13 +74,16 @@ def audit(posts, pages, media, redirects=None):
             m = media_by_id.get(mid)
             if m is not None and not m["alt_text"].strip():
                 add("missing_alt", i, f'image {m["file"]} has empty alt text', media_id=mid, caption=m.get("caption", ""))
+        host = urlsplit(i["link"]).netloc.lower()
         for href, label in links(html):
-            if href.startswith("/"):
-                if href in by_path:
-                    inbound[by_path[href]["id"]] += 1
-                else:
+            path = local_path(href, host)
+            if path:
+                if path in by_path:
+                    if by_path[path]["id"] != i["id"]:
+                        inbound[by_path[path]["id"]] += 1
+                elif path != "/":
                     add("broken_internal_link", i, f'links to {href} ("{text_of(label).strip()}"), which returns 404', href=href,
-                        redirect=(redirects or {}).get(href))
+                        redirect=(redirects or {}).get(path))
         if i["type"] == "page" and i.get("menu_order", 99) == 0 and i["meta"].get("_seo_noindex"):
             add("noindex_important", i, "page is in the main menu but has noindex set")
         if not i["meta"].get("_seo_description", "").strip():
@@ -75,7 +93,7 @@ def audit(posts, pages, media, redirects=None):
         if len(title) > 60:
             add("title_too_long", i, f"{len(title)} characters; search results cut it at about 60")
         yr = [int(y) for y in re.findall(r"\b(20\d\d)\b", title)]
-        if yr and max(yr) < YEAR_NOW:
+        if yr and max(yr) < year:
             add("outdated_year", i, f"title says {max(yr)}; the article itself would need re-testing before the year changes")
         if i["type"] == "post" and word_count(html) < 300:
             add("thin_content", i, f"{word_count(html)} words")

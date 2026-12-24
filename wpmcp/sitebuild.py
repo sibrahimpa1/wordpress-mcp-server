@@ -3,6 +3,8 @@
 It runs the MCP server as a subprocess against the fixture site, replays the
 recorded Claude session through it, and embeds the transcript, the tool list,
 the audit and the change set it produced."""
+import base64
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -79,12 +81,19 @@ def svc_payload():
     }
 
 
+def with_csp(html):
+    """Only the scripts built into the page may run, and the page may not call anywhere."""
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))
+    return html.replace("<!--CSP-->", '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; '
+                        f'base-uri \'none\'; form-action \'none\'; script-src {hashes}">')
+
+
 def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
-    data = json.dumps(payload(), separators=(",", ":")).replace("</", "<\\/")
+    data = json.dumps(payload(), separators=(",", ":")).replace("<", "\\u003c")
     html = (html.replace("/*CSS*/", (WEB / "style.css").read_text())
                 .replace("/*DATA*/", "window.PROOF = " + data + ";")
                 .replace("/*OPS*/", (WEB / "ops.js").read_text())
                 .replace("/*APP*/", (WEB / "app.js").read_text()))
-    Path(out).write_text(html)
+    Path(out).write_text(with_csp(html), encoding="utf-8")
     return str(Path(out).relative_to(ROOT))

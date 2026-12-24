@@ -7,6 +7,13 @@ from wpmcp.platform.auth import Forbidden
 from wpmcp.platform.store import Store
 from wpmcp.service import Service, demo_run
 
+TOKENS = {u: f"test-token-for-{u}-0123456789" for u in ("mara", "ivo", "claude-mcp", "nadia")}
+
+
+def as_user(login):
+    return {"Authorization": "Bearer " + TOKENS[login]}
+
+
 T0 = 1795665000.0   # 2026-11-26 14:10 UTC
 
 
@@ -133,11 +140,11 @@ def test_api(env):
     svc, store, _ = env
     svc.update_setting("nadia", "write_window", [0, 24])
     cs = approve_all(svc, store, reject=(4,))
-    c = TestClient(make_app(svc))
-    assert c.post(f"/api/changesets/{cs}/apply", headers={"X-User": "claude-mcp"}).status_code == 403
-    assert c.post(f"/api/changesets/{cs}/apply", headers={"X-User": "ivo"}).status_code == 409
-    assert c.post(f"/api/changesets/{cs}/apply", headers={"X-User": "mara"}).status_code == 202
+    c = TestClient(make_app(svc, TOKENS))
+    assert c.post(f"/api/changesets/{cs}/apply", headers=as_user("claude-mcp")).status_code == 403
+    assert c.post(f"/api/changesets/{cs}/apply", headers=as_user("ivo")).status_code == 409
+    assert c.post(f"/api/changesets/{cs}/apply", headers=as_user("mara")).status_code == 202
     for _ in range(4):
-        c.post("/api/worker/run", headers={"X-User": "mara"})
-    assert c.get("/api/changesets", headers={"X-User": "ivo"}).json()[0]["status"] == "applied"
-    assert c.get("/api/health").json()["audit"]["ok"]
+        c.post("/api/worker/run", headers=as_user("mara"))
+    assert c.get("/api/changesets", headers=as_user("ivo")).json()[0]["status"] == "applied"
+    assert c.get("/api/audit", headers=as_user("mara")).json()["verify"]["ok"]
