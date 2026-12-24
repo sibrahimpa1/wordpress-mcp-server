@@ -12,7 +12,10 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from html import escape
 from urllib.parse import parse_qs, urlparse
+
+from .fixture_content import html
 
 SITE = {"name": "Kestrel Outdoor Co.", "url": "https://kestrel-outdoor.example", "now": "2026-11-26T09:00:00"}
 
@@ -24,97 +27,48 @@ USERS = {
                                    "capabilities": {"edit_posts": True, "edit_others_posts": False, "edit_pages": False, "edit_others_pages": False, "publish_posts": True, "upload_files": True}}),
     "claude-mcp": ("mcp-app-pass-0003", {"id": 4, "name": "Claude (MCP)", "roles": ["contributor"],
                                           "capabilities": {"edit_posts": True, "edit_others_posts": False, "edit_pages": False, "edit_others_pages": False, "publish_posts": False, "upload_files": False}}),
+    "nadia": ("nadia-app-pass-0004", {"id": 5, "name": "Nadia Sato", "roles": ["administrator"],
+                                       "capabilities": {"edit_posts": True, "edit_others_posts": True, "edit_pages": True, "edit_others_pages": True, "publish_posts": True, "upload_files": True}}),
 }
 
 REDIRECTS = {"/blog/old-gaiter-guide/": "/blog/gaiters-guide/"}
 
 
-def img(mid, cls=""):
-    return f'<figure class="wp-block-image"><img src="https://kestrel-outdoor.example/wp-content/uploads/{mid}.jpg" class="wp-image-{mid}" alt=""/></figure>'
-
-
-SENTENCES = [
-    "{T} is easier when you plan ahead and check the forecast the evening before.",
-    "Pack for the coldest hour of the day, not the warmest, and keep one dry layer in reserve.",
-    "Tell someone your route and the time you expect to be back, even on a short walk.",
-    "Good gear lasts longer when you clean it and let it dry fully after every trip.",
-    "Start with short loops close to home before you commit to long days in the hills.",
-    "Most problems on the trail start small: a hot spot on a heel, a wet sock, a skipped snack.",
-    "Weather in the mountains changes faster than the app on your phone admits.",
-    "We would rather carry a little extra weight than spend an afternoon cold and miserable.",
-    "When in doubt, turn around early; the hill will still be there next weekend.",
-    "Our staff test everything on the same three local routes, in rain and in sun.",
-    "Ask in the shop if you are unsure about fit; trying gear on beats any size chart.",
-    "Small habits, like checking straps before you set off, save a lot of fiddling later.",
-    "Light rain is pleasant with the right shell and miserable without one.",
-    "A paper map and a charged phone together are better than either one alone.",
-    "Leave a little time at the end of the day, because the last mile always takes longest.",
-    "{T} gets easier with practice, and every trip teaches you something to change next time.",
-]
-
-
-def words(n, topic):
-    start = sum(map(ord, topic)) % len(SENTENCES)
-    out, i, para = [], start, []
-    while len(" ".join(out + para).split()) < n:
-        para.append(SENTENCES[i % len(SENTENCES)].replace("{T}", topic))
-        i += 1
-        if len(para) == 4:
-            out.append(" ".join(para))
-            para = []
-    if para:
-        out.append(" ".join(para))
-    text = "</p><p>".join(out)
-    return text
-
-
-def p(text):
-    return f"<p>{text}</p>"
-
-
 POSTS = [
     {"id": 101, "type": "post", "slug": "best-hiking-boots", "title": "Best Hiking Boots of 2023", "status": "publish", "author": 3, "modified": "2023-04-02T10:00:00",
-     "content": p("We tested twelve pairs of boots over the 2023 season. " + words(420, "Choosing boots")) + p('See also <a href="/blog/trail-running-vs-hiking-shoes/">trail runners vs boots</a>.'),
      "meta": {"_seo_description": "", "_seo_noindex": False}},
     {"id": 102, "type": "post", "slug": "layering-for-winter-hikes", "title": "How to Layer for Winter Hikes", "status": "publish", "author": 2, "modified": "2025-12-01T09:00:00",
-     "content": p(words(520, "Layering for winter")) + img(301) + p('Pair it with the <a href="/blog/best-hiking-boots/">right boots</a>.') + p("Everything above fits in a small daypack if you roll the layers tightly."),
      "meta": {"_seo_description": "Base, mid and shell layers for cold-weather hiking: what each layer does and how to adjust on the move.", "_seo_noindex": False}},
     {"id": 103, "type": "post", "slug": "trail-running-vs-hiking-shoes", "title": "Trail Running Shoes vs Hiking Shoes", "status": "publish", "author": 3, "modified": "2025-06-10T09:00:00",
-     "content": p(words(610, "Picking footwear")) + p('Wet trails? Read our <a href="/blog/old-gaiter-guide/">gaiter guide</a> first.'),
      "meta": {"_seo_description": "When trail runners beat boots, when they don't, and how to choose for rocky, wet or long routes.", "_seo_noindex": False}},
     {"id": 104, "type": "post", "slug": "choosing-a-daypack", "title": "Choosing a Daypack", "status": "publish", "author": 3, "modified": "2024-03-03T09:00:00",
-     "content": p(words(130, "Choosing a daypack")), "meta": {"_seo_description": "", "_seo_noindex": False}},
+     "meta": {"_seo_description": "", "_seo_noindex": False}},
     {"id": 105, "type": "post", "slug": "water-filters-compared", "title": "Water Filters Compared", "status": "publish", "author": 2, "modified": "2025-08-20T09:00:00",
-     "content": p(words(700, "Treating water")) + p('Pack it next to your <a href="/blog/ultralight-packing-list/">ultralight kit</a>.'),
      "meta": {"_seo_description": "Everything you need to know about hiking and the outdoors from Kestrel.", "_seo_noindex": False}},
     {"id": 106, "type": "post", "slug": "leave-no-trace", "title": "Leave No Trace Basics", "status": "publish", "author": 2, "modified": "2025-05-14T09:00:00",
-     "content": p(words(480, "Leaving no trace")) + p('Water first: see <a href="/blog/water-filters-compared/">filters compared</a>.') + p("Bringing children along? Hiking with kids means shorter loops, more snack stops and the same rules."),
      "meta": {"_seo_description": "Everything you need to know about hiking and the outdoors from Kestrel.", "_seo_noindex": False}},
     {"id": 107, "type": "post", "slug": "tent-care-guide", "title": "Tent Care Guide", "status": "publish", "author": 3, "modified": "2025-09-09T09:00:00",
-     "content": "<h1>Tent Care Guide</h1>" + p(words(560, "Caring for a tent")) + img(303) + img(304) + p('Packing light? Try our <a href="/blog/ultralight-packing-list/">list</a>.'),
      "meta": {"_seo_description": "Clean, dry and store your tent so the coating and seams last for years.", "_seo_noindex": False}},
     {"id": 108, "type": "post", "slug": "ultralight-packing-list", "title": "The Complete Ultralight Backpacking Packing List for Multi-Day Trips", "status": "publish", "author": 2, "modified": "2025-10-01T09:00:00",
-     "content": p(words(900, "Packing ultralight")) + img(305) + p('Keep the tent dry: <a href="/blog/tent-care-guide/">tent care</a>.'),
      "meta": {"_seo_description": "A gram-by-gram list for three- to five-day trips, with what to leave at home.", "_seo_noindex": False}},
     {"id": 109, "type": "post", "slug": "kids-on-the-trail", "title": "Hiking with Kids", "status": "publish", "author": 2, "modified": "2025-07-07T09:00:00",
-     "content": p(words(540, "Hiking with kids")) + p('Shoes matter: <a href="/blog/trail-running-vs-hiking-shoes/">read this</a>.'),
      "meta": {"_seo_description": "Short routes, snacks and games that keep children happy on the trail.", "_seo_noindex": False}},
     {"id": 110, "type": "post", "slug": "gaiters-guide", "title": "Do You Need Gaiters?", "status": "publish", "author": 3, "modified": "2025-02-02T09:00:00",
-     "content": p(words(450, "Choosing gaiters")) + p('Layer up too: <a href="/blog/layering-for-winter-hikes/">winter layering</a>.'),
      "meta": {"_seo_description": "Low, mid or high gaiters: when they keep you dry and when they're just extra weight.", "_seo_noindex": False}},
     {"id": 111, "type": "post", "slug": "water-filters-compared-2", "title": "Water Filters Compared", "status": "publish", "author": 3, "modified": "2025-11-02T09:00:00",
-     "content": p(words(380, "Treating water")) + p('Before you go: <a href="/blog/leave-no-trace/">leave no trace</a>.'),
      "meta": {"_seo_description": "Squeeze, pump or UV: a short comparison of water treatment for day hikes.", "_seo_noindex": False}},
     {"id": 112, "type": "post", "slug": "winter-sale-draft", "title": "Winter Sale Preview", "status": "draft", "author": 2, "modified": "2026-11-20T09:00:00",
-     "content": p("Draft, not ready."), "meta": {"_seo_description": "", "_seo_noindex": False}},
+     "meta": {"_seo_description": "", "_seo_noindex": False}},
     {"id": 201, "type": "page", "slug": "shipping-returns", "title": "Shipping & Returns", "status": "publish", "author": 2, "modified": "2025-01-10T09:00:00", "in_menu": True,
-     "content": p(words(360, "Shipping and returns")), "meta": {"_seo_description": "Free shipping over EUR 60, 30-day returns and how to send something back.", "_seo_noindex": True}},
+     "meta": {"_seo_description": "Free shipping over EUR 60, 30-day returns and how to send something back.", "_seo_noindex": True}},
     {"id": 202, "type": "page", "slug": "about", "title": "About Kestrel", "status": "publish", "author": 2, "modified": "2024-06-01T09:00:00", "in_menu": True,
-     "content": p(words(320, "Our story")) + p('Start with <a href="/blog/layering-for-winter-hikes/">winter layering</a> or <a href="/blog/gaiters-guide/">gaiters</a>.'),
      "meta": {"_seo_description": "A small outdoor shop run by people who hike every weekend.", "_seo_noindex": False}},
     {"id": 203, "type": "page", "slug": "privacy", "title": "Privacy Policy", "status": "publish", "author": 2, "modified": "2025-03-01T09:00:00", "in_menu": False,
-     "content": p(words(400, "Privacy")), "meta": {"_seo_description": "How Kestrel handles your data.", "_seo_noindex": True}},
+     "meta": {"_seo_description": "How Kestrel handles your data.", "_seo_noindex": True}},
 ]
+
+for _p in POSTS:
+    _p["content"] = html(_p["id"])
 
 MEDIA = [
     {"id": 301, "file": "301.jpg", "title": "layers-flatlay", "alt_text": "", "caption": "Base layer, fleece and shell laid out on a bench", "post": 102},
@@ -133,6 +87,8 @@ class Store:
         self.revisions = {}
         self.clock = 0
         self.requests = []
+        self.broken = {}      # page id -> what the public page does wrong: "500", "error", "noindex" or "empty"
+        self.break_on_save = {}  # the same, but only from the next save of that page on
 
     def tick(self):
         self.clock += 1
@@ -160,7 +116,22 @@ class Store:
         if "status" in body:
             x["status"] = body["status"]
         x["modified"] = self.tick()
+        if pid in self.break_on_save:
+            self.broken[pid] = self.break_on_save.pop(pid)
         return self.rendered(x)
+
+    def public(self, path):
+        """The page a visitor gets: (status, HTML)."""
+        x = next((p for p in self.posts.values() if ("/blog/" if p["type"] == "post" else "/") + p["slug"] + "/" == path), None)
+        if x is None or x["status"] != "publish":
+            return 404, "<h1>Page not found</h1>"
+        fault = self.broken.get(x["id"])
+        if fault == "500":
+            return 500, "<p>There has been a critical error on this website.</p>"
+        hidden = x["meta"].get("_seo_noindex") or fault == "noindex"
+        body = "" if fault == "empty" else "<p>There has been a critical error on this website.</p>" if fault == "error" else x["content"]
+        return 200, (f'<!doctype html><html><head><title>{escape(x["title"])}</title><meta name="description" content="{escape(x["meta"].get("_seo_description", ""))}">'
+                     + ('<meta name="robots" content="noindex">' if hidden else "") + f'</head><body><h1>{escape(x["title"])}</h1>{body}</body></html>')
 
 
 def can_edit(user, x):
@@ -205,6 +176,13 @@ class Handler(BaseHTTPRequestHandler):
         user = self.user()
         if u.path == "/wp-json/":
             return self.send(200, {"name": SITE["name"], "url": SITE["url"], "namespaces": ["wp/v2"]})
+        if not m and method == "GET" and not u.path.startswith("/wp-json"):
+            code, page = st.public(u.path)
+            data = page.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=UTF-8")
+            self.end_headers()
+            return self.wfile.write(data)
         if not m:
             return self.err(404, "rest_no_route", "No route was found matching the URL and request method.")
         kind, ident, rev = m.groups()

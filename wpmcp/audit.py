@@ -128,7 +128,7 @@ def score(findings, item_count):
     """Site health from 0 to 100: weighted findings against what the site could carry."""
     cap = max(1, item_count) * 6
     penalty = sum(WEIGHT[f["severity"]] for f in findings)
-    return max(0, round(100 * (1 - penalty / cap)))
+    return max(0, (200 * (cap - penalty) + cap) // (2 * cap))
 
 
 def link_spots(posts, target, phrases):

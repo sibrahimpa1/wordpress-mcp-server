@@ -1,10 +1,11 @@
-"""python -m wpmcp serve | demo | eval | console <list|show|approve|reject|apply|rollback> ... | site
+"""python -m wpmcp serve | demo | eval | rehearse [fault] | console <action> ... | site
 
 serve     run the MCP server on stdio (configure with WP_URL, WP_USER, WP_APP_PASSWORD)
 demo      start the fixture site, run the MCP server as a real subprocess and replay a
           recorded Claude session against it, then approve and apply as the editor
 eval      score the audit and the guardrails
-console   the review console for people: approve, reject, apply and roll back change sets
+rehearse  release the recorded edits on the demo site with a fault: none, outage, error, noindex, plugin or edited
+console   the review console for people: list, show, merge, approve, reject, apply, rollback, calls
 site      rebuild the live demo page
 """
 import json
@@ -21,7 +22,7 @@ from .wp import WP
 def console(argv):
     import argparse
     ap = argparse.ArgumentParser(prog="wpmcp console")
-    ap.add_argument("action", choices=["list", "show", "approve", "reject", "apply", "rollback"])
+    ap.add_argument("action", choices=["list", "show", "merge", "approve", "reject", "apply", "rollback", "calls"])
     ap.add_argument("id", nargs="?")
     ap.add_argument("--note", default="")
     a = ap.parse_args(argv)
@@ -30,6 +31,12 @@ def console(argv):
         for s in store.data["sets"]:
             print(f"{s['id']}  {s['status']:<11} {len(s['items'])} edits  {s['title']}")
         return 0
+    if a.action == "calls":
+        for c in store.data["calls"]:
+            print(f"{c['seq']:>5}  {c['session']:<5} {c['tool']:<17} {c['outcome']:<8} {c.get('result') or c.get('why') or ''}")
+        return 0
+    if a.id is None:
+        ap.error("name a change set, for example CS-1")
     if a.action == "show":
         print(json.dumps(store.get(a.id), indent=1))
         return 0
@@ -38,7 +45,7 @@ def console(argv):
     user = dict(wp.me(), login=os.environ["WP_REVIEWER"])
     try:
         fn = {"approve": lambda: C.approve(store, a.id, user, a.note), "reject": lambda: C.reject(store, a.id, user, a.note),
-              "apply": lambda: C.apply(store, a.id, wp, user), "rollback": lambda: C.rollback(store, a.id, wp, user)}[a.action]
+              "merge": lambda: {"status": json.dumps(C.merge_live(store, wp, a.id, user))}, "apply": lambda: C.apply(store, a.id, wp, user), "rollback": lambda: C.rollback(store, a.id, wp, user)}[a.action]
         print(fn()["status"])
         return 0
     except C.Refused as e:
@@ -125,6 +132,14 @@ def main(argv):
         return 0
     if cmd == "demo":
         return demo()
+    if cmd == "rehearse":
+        from .service import rehearse
+        svc, store, _ = rehearse(argv[1] if len(argv) > 1 else "none")
+        rel = svc.s.list("releases")[0]
+        for e in rel["events"]:
+            print(f"  wave {e['wave'] + 1}  {e['what']:<13} {' '.join(str(e[k]) for k in ('cs', 'n', 'page', 'why') if k in e)}")
+        print(f"{rel['id']}: {rel['_status'].replace('_', ' ')}{', because ' + rel['why'] if rel['why'] else ''}")
+        return 0
     if cmd == "console":
         return console(argv[1:])
     if cmd == "eval":

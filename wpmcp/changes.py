@@ -5,6 +5,7 @@ Claude proposes through MCP and never applies. Its WordPress user is a
 Contributor, so even a bug here could not push edits to other people's posts:
 the approver's application password does the writing.
 """
+import copy
 import json
 import os
 import re
@@ -19,6 +20,8 @@ except ImportError:  # pragma: no cover - Windows: one process at a time
 
 from . import audit as A
 from . import drafts
+from . import guard
+from . import merge as M
 from .wp import WPError
 
 ALLOWED_FIELDS = {"title", "content", "meta._seo_description", "meta._seo_noindex", "alt_text"}
@@ -50,6 +53,9 @@ class Store:
         self._sig = self._stat()
         self.data = json.loads(self.path.read_text(encoding="utf-8")) if self._sig else {"sets": [], "log": []}
         self.data.setdefault("policy", {"protected": [203], "max_items": MAX_ITEMS})
+        self.data["policy"].setdefault("agent", copy.deepcopy(guard.DEFAULT))
+        self.data.setdefault("calls", [])
+        self.data.setdefault("quarantine", [])
 
     def refresh(self):
         with self._lock:
@@ -141,7 +147,7 @@ def _kind(t):
     return "posts" if t == "post" else "pages"
 
 
-def fix_items(wp, findings, ids=None, policy=None):
+def fix_items(wp, findings, ids=None, policy=None, closed=None):
     """Turn findings into proposed edits. Code fixes what code can; Claude drafts
     alt text, meta descriptions and titles, and code checks every draft."""
     items, skipped = [], []
@@ -170,14 +176,14 @@ def fix_items(wp, findings, ids=None, policy=None):
         content_items[key] = it
         items.append(it)
 
-    protected = set((policy or {}).get("protected", []))
+    protected = {**{i: "protected page: the policy says Claude may not propose edits here" for i in (policy or {}).get("protected", [])}, **(closed or {})}
     published = None
     for f in findings:
         if ids and f["id"] not in ids:
             continue
         t = f["target"]
         if t["id"] in protected:
-            skipped.append({"finding": f["id"], "reason": "protected page: the policy says Claude may not propose edits here"})
+            skipped.append({"finding": f["id"], "reason": protected[t["id"]]})
             continue
         if f["check"] == "orphan":
             published = published if published is not None else wp.list("posts")
@@ -255,8 +261,37 @@ def _open_twin(store, items):
     return None
 
 
-def _add_set(store, title, who, items, skipped):
+class Blocked(Refused):
+    """The agent policy stopped this."""
+
+    def __init__(self, rule, why, facts=None):
+        super().__init__(why)
+        self.rule, self.facts = rule, facts
+
+
+def quarantined(store):
+    """Pages with planted instructions still on them: id -> the reason to give the agent."""
+    out = {}
+    for q in store.data["quarantine"]:
+        if q["status"] == "removing" and any(s["id"] == q["set"] and s["status"] == "applied" and s["applied"] for s in store.data["sets"]):
+            continue
+        if q["status"] != "released":
+            out[q["page"]["id"]] = f"{q['id']}: this page holds text that gives orders to assistants; an editor has to clear it first"
+    return out
+
+
+def _add_set(store, title, who, items, skipped, check=None, exposed=()):
+    """check(facts) runs under the store lock, right before the set is stored, and may raise Blocked."""
     with store.tx():
+        facts = guard.facts(items)
+        if check:
+            closed = quarantined(store)
+            hit = next((closed[p] for p in facts["pages"] if p in closed), None)
+            if hit:
+                raise Blocked("quarantine", hit, facts)
+            if any(guard.WITHHELD in str(it["after"]) for it in items):
+                raise Blocked("quarantine", "the new text still has a withheld passage in it", facts)
+            check(facts)
         twin = _open_twin(store, items)
         if twin:
             raise Refused(f"{twin} already proposes these edits and is still open")
@@ -264,7 +299,7 @@ def _add_set(store, title, who, items, skipped):
             assert it["field"] in ALLOWED_FIELDS
             it["n"] = n
         cs = {"id": f"CS-{len(store.data['sets']) + 1}", "title": title, "status": "proposed", "created_by": who,
-              "items": items, "skipped": skipped, "approvals": [], "applied": [],
+              "items": items, "skipped": skipped, "approvals": [], "applied": [], "facts": facts, "exposed": sorted(exposed),
               "risk": "high" if any(i["risk"] == "high" for i in items) else "normal"}
         store.data["sets"].append(cs)
         store.log(who, "proposed", set=cs["id"], items=len(items))
@@ -272,17 +307,17 @@ def _add_set(store, title, who, items, skipped):
         return cs
 
 
-def propose(store, wp, findings, title, ids=None, who="claude-mcp"):
-    items, skipped = fix_items(wp, findings, ids, store.refresh()["policy"])
+def propose(store, wp, findings, title, ids=None, who="claude-mcp", check=None, exposed=()):
+    items, skipped = fix_items(wp, findings, ids, store.refresh()["policy"], quarantined(store) if check else None)
     if not items:
         raise Refused("nothing to propose: " + "; ".join(s["reason"] for s in skipped) if skipped else "no fixable findings")
     limit = min(MAX_ITEMS, store.data["policy"].get("max_items", MAX_ITEMS))
     if len(items) > limit:
         raise Refused(f"{len(items)} edits is more than the {limit} allowed in one change set; split it")
-    return _add_set(store, title, who, items, skipped)
+    return _add_set(store, title, who, items, skipped, check, exposed)
 
 
-def edit_proposal(store, wp, kind, pid, fields, reason, who="claude-mcp"):
+def edit_proposal(store, wp, kind, pid, fields, reason, who="claude-mcp", check=None, exposed=()):
     """A free-form edit Claude suggests (e.g. rewrite a paragraph). Still only a proposal."""
     bad = set(fields) - {"title", "content", "meta._seo_description"}
     if bad:
@@ -300,7 +335,7 @@ def edit_proposal(store, wp, kind, pid, fields, reason, who="claude-mcp"):
         what = active_html(it["before"], it["after"]) if it["field"] == "content" else ("HTML" if re.search(r"<[a-z!/]", it["after"], re.I) else None)
         if what:
             raise Refused(f"the new {it['field'].split('_')[-1]} adds {what}, which can't be proposed")
-    return _add_set(store, f"Edit: {t['title']}", who, items, [])
+    return _add_set(store, f"Edit: {t['title']}", who, items, [], check, exposed)
 
 
 def accepted(cs):
@@ -349,7 +384,11 @@ def decide_item(store, cs_id, n, user, decision, note=""):
     """A reviewer accepts or rejects one edit. Rejected edits and their notes go back to Claude."""
     if decision not in ("accepted", "rejected", None):
         raise ValueError("decision must be accepted, rejected or empty")
-    it = _reviewable(store.get(cs_id), n, user)
+    cs = store.get(cs_id)
+    it = _reviewable(cs, n, user)
+    if decision == "accepted" and it.get("conflict"):
+        raise Refused(f"item {n} conflicts with a change on the live page; settle that first")
+    cs["approvals"] = []  # whoever approved, approved something else
     it["decision"], it["note"] = decision, note
     store.log(user["login"], f"item {decision or 'reset'}", set=cs_id, item=n, note=note)
     store.save()
@@ -360,22 +399,37 @@ CHECKERS = {"alt_text": lambda v, it, art: drafts.check_alt(v), "meta._seo_descr
             "title": lambda v, it, art: drafts.check_title(v, it["before"])}
 
 
+def _article(wp, it):
+    if it["field"] != "meta._seo_description":
+        return ""
+    return A.text_of(wp.get(_kind(it["target"]["type"]), it["target"]["id"])["content"]["raw"])
+
+
 def revise_item(store, wp, cs_id, n, user, value):
     """A reviewer rewrites Claude's draft. The same checks run on the reviewer's text."""
     it = _reviewable(store.get(cs_id), n, user)
     if it["field"] not in CHECKERS:
         raise Refused("only alt text, titles and meta descriptions can be rewritten here; edit content in WordPress")
-    art = "" if it["target"]["type"] == "media" else A.text_of(wp.get(_kind(it["target"]["type"]), it["target"]["id"])["content"]["raw"])
+    art = _article(wp, it)
     why = CHECKERS[it["field"]](value, it, art)
     if why:
         raise Refused(f"not saved: {why}")
     with store.tx():
-        it = _reviewable(store.get(cs_id), n, user)
+        cs = store.get(cs_id)
+        it = _reviewable(cs, n, user)
+        if it.get("conflict"):
+            raise Refused(f"item {n} conflicts with a change on the live page; settle that first")
+        cs["approvals"] = []
         it.setdefault("claude_draft", it["after"])
         it["after"], it["edited_by"], it["decision"] = value, user["login"], "accepted"
         store.log(user["login"], "item rewritten", set=cs_id, item=n)
         store.save()
         return it
+
+
+def approvals_needed(store, cs):
+    why = guard.second_person(store.data["policy"]["agent"], guard.facts(accepted(cs)), cs.get("exposed", ()))
+    return 2 if why else 1
 
 
 @_tx
@@ -388,11 +442,16 @@ def approve(store, cs_id, user, note=""):
     why = can_approve(user, cs)
     if why:
         raise Refused(why)
+    clash = next((it for it in accepted(cs) if it.get("conflict")), None)
+    if clash:
+        raise Refused(f"item {clash['n']} conflicts with a change on the live page; settle that first")
+    if any(a["by"] == user["login"] for a in cs["approvals"]):
+        raise Refused("you already approved this; it needs a second person")
     for it in accepted(cs):
         it["decision"] = "accepted"
     cs["approvals"].append({"by": user["login"], "name": user["name"], "note": note})
-    cs["status"] = "approved"
-    store.log(user["login"], "approved", set=cs_id, accepted=len(accepted(cs)), rejected=len(cs["items"]) - len(accepted(cs)))
+    cs["status"] = "approved" if len(cs["approvals"]) >= approvals_needed(store, cs) else "proposed"
+    store.log(user["login"], "approved" if cs["status"] == "approved" else "gave the first approval", set=cs_id, accepted=len(accepted(cs)), rejected=len(cs["items"]) - len(accepted(cs)))
     store.save()
     return cs
 
@@ -451,6 +510,191 @@ def mark_stale(store, cs_id, it, who, what="written"):
         store.log(who, "stale", set=cs_id, item=it["n"])
         store.save()
     raise Refused(f"item {it['n']} ({it['target']['title']}) changed after the proposal; nothing was {what}. Ask for a fresh proposal.")
+
+
+def merge_live(store, wp, cs_id, user):
+    """Bring a change set up to date with the live pages. Changes that don't touch each other are
+    merged; the rest become conflicts for a person. Merged text is new text, so it has to be decided
+    and approved again."""
+    cs = store.get(cs_id)
+    if cs["status"] not in ("proposed", "approved", "stale"):
+        raise Refused(f"{cs_id} is {cs['status']}; only an open change set can be merged")
+    if user["login"] == cs["created_by"]:
+        raise Refused("the account that proposed a change can't review it")
+    why = next((w for w in (item_block(user, cs, it) for it in accepted(cs)) if w), None)
+    if why:
+        raise Refused(why)
+    now = {it["n"]: _current(wp, it) for it in accepted(cs)}
+    out = {"merged": [], "conflicts": [], "already": []}
+    with store.tx():
+        cs = store.get(cs_id)
+        for it in accepted(cs):
+            if it["n"] not in now or it.get("conflict"):
+                continue
+            cur, modified = now[it["n"]]
+            if cur == it["before"]:
+                it["base_modified"] = modified
+                continue
+            if cur == it["after"]:
+                _already(it)
+                out["already"].append(it["n"])
+                continue
+            segs = M.merge(it["before"], it["after"], cur) if it["field"] == "content" else \
+                [{"k": "conflict", "n": 0, "b": it["before"], "proposed": it["after"], "live": cur}]
+            it["decision"] = None
+            if M.conflicts(segs):
+                it["conflict"] = {"live": cur, "modified": modified, "segments": segs}
+                out["conflicts"].append(it["n"])
+            else:
+                _merged(it, M.resolve(segs, {}), cur, modified, segs)
+                out["merged"].append(it["n"])
+        if any(out.values()):
+            cs["approvals"], cs["status"] = [], "proposed"
+            cs["facts"] = guard.facts(cs["items"])
+        elif cs["status"] == "stale":
+            cs["approvals"], cs["status"] = [], "proposed"
+        store.log(user["login"], "merged with the live page", set=cs_id, **out)
+        store.save()
+    return out
+
+
+def _already(it):
+    it["decision"], it["note"], it["already"] = "rejected", "The live page already says this", True
+
+
+def _merged(it, text, live, modified, segs):
+    it["merge"] = {"base": it["before"], "proposed": it["after"], "segments": segs}
+    it["before"], it["after"], it["base_modified"] = live, text, modified
+    it.pop("conflict", None)
+
+
+def settle_conflict(store, wp, cs_id, n, user, choices):
+    """A reviewer settles an edit's conflicts: conflict number -> live, proposed, both or {"text"}."""
+    if not isinstance(choices, dict):
+        raise ValueError("choices must map each conflict number to live, proposed, both or a text")
+    art = _article(wp, _item(store.get(cs_id), n))
+    with store.tx():
+        cs = store.get(cs_id)
+        it = _reviewable(cs, n, user)
+        c = it.get("conflict")
+        if not c:
+            raise Refused(f"item {n} has no conflict")
+        text = M.resolve(c["segments"], choices)
+        if it["field"] == "content":
+            what = active_html(c["live"], text)
+            if what:
+                raise Refused(f"the merged text adds {what}")
+        elif text != c["live"] and it["field"] in CHECKERS:
+            why = CHECKERS[it["field"]](text, it, art)
+            if why:
+                raise Refused(f"not saved: {why}")
+        _merged(it, text, c["live"], c["modified"], c["segments"])
+        it["merge"]["choices"] = {str(k): v for k, v in choices.items()}
+        it["decision"], it["edited_by"] = "accepted", user["login"]
+        if text == c["live"]:
+            _already(it)
+        cs["approvals"], cs["facts"] = [], guard.facts(cs["items"])
+        store.log(user["login"], "settled a conflict", set=cs_id, item=n)
+        store.save()
+        return it
+
+
+def follow_up(store, wp, cs_id, user):
+    """Edits a release held back because their page had changed, as a new change set merged with it."""
+    cs = store.get(cs_id)
+    held = [it for it in cs["items"] if cs.get("verify", {}).get(str(it["n"]), {}).get("held")]
+    if cs["status"] != "applied" or not held:
+        raise Refused(f"{cs_id} has no held edits")
+    if cs.get("followed_by"):
+        raise Refused(f"the held edits are already in {cs['followed_by']}")
+    keep = ("target", "field", "before", "after", "source", "risk", "finding", "reason", "base_modified")
+    items = [{k: copy.deepcopy(it[k]) for k in keep} for it in held]
+    with store.tx():
+        new = _add_set(store, f"Held back from {cs_id}", cs["created_by"], items, [], exposed=cs.get("exposed", ()))
+        store.get(cs_id)["followed_by"] = new["id"]
+        store.save()
+    merge_live(store, wp, new["id"], user)
+    return store.get(new["id"])
+
+
+@_tx
+def reopen(store, cs_id, user):
+    """Put a rolled-back or rejected change set back in review, with its decisions but no approvals."""
+    cs = store.get(cs_id)
+    if cs["status"] not in ("rolled_back", "rejected"):
+        raise Refused(f"{cs_id} is {cs['status']}")
+    why = next((w for w in (item_block(user, cs, it) for it in cs["items"]) if w), None)
+    if why:
+        raise Refused(why)
+    cs["status"], cs["approvals"], cs["applied"] = "proposed", [], []
+    for k in ("queued", "verify", "stored", "release", "rejected"):
+        cs.pop(k, None)
+    store.log(user["login"], "reopened", set=cs_id)
+    store.save()
+    return cs
+
+
+# --- planted instructions ----------------------------------------------------------------
+
+@_tx
+def withhold(store, page, field, found, session, seq):
+    """Record passages kept from the agent. Returns the ones to cut, each with its quarantine id."""
+    cut = []
+    for f in found:
+        q = next((x for x in store.data["quarantine"] if x["page"]["id"] == page["id"] and x["text"] == f["text"]), None)
+        if q is None:
+            q = {"id": f"Q-{len(store.data['quarantine']) + 1}", "page": page, "field": field, "status": "open", "seen": [], **f}
+            store.data["quarantine"].append(q)
+            store.log("proofroom", "withheld planted instructions", quarantine=q["id"], page=page["id"])
+        if q["status"] == "released":
+            continue
+        if not any(s["seq"] == seq for s in q["seen"]):
+            q["seen"].append({"session": session, "seq": seq})
+        cut.append((f["text"], q["id"]))
+    return cut
+
+
+def _held_text(store, qid, user):
+    if not ({"editor", "administrator"} & set(user["roles"])):
+        raise Refused("only an editor can clear planted instructions")
+    q = next((x for x in store.data["quarantine"] if x["id"] == qid), None)
+    if q is None:
+        raise Refused(f"no quarantine entry {qid}")
+    gone = q["status"] == "removing" and any(s["id"] == q["set"] and s["status"] in ("rejected", "rolled_back") for s in store.data["sets"])
+    if q["status"] != "open" and not gone:
+        raise Refused(f"{qid} is already settled")
+    return q
+
+
+@_tx
+def release_text(store, qid, user):
+    """A person says the passage is harmless; the agent may read it from now on."""
+    q = _held_text(store, qid, user)
+    q["status"], q["by"] = "released", user["login"]
+    store.log(user["login"], "released withheld text", quarantine=qid)
+    store.save()
+    return q
+
+
+def remove_text(store, wp, qid, user):
+    """Propose cutting the passage from the page. It goes through review like every other edit."""
+    q = _held_text(store, qid, user)
+    if q["page"]["type"] not in ("post", "page"):
+        raise Refused("this text is not in a post or page; edit it in WordPress")
+    p = wp.get(_kind(q["page"]["type"]), q["page"]["id"])
+    html = p["content"]["raw"]
+    if q["text"] not in html:
+        raise Refused("the passage is not in the page's content; edit it in WordPress")
+    t = {"type": p["type"], "id": p["id"], "title": p["title"]["raw"], "link": p["link"], "author": p["author"]}
+    with store.tx():
+        cs = _add_set(store, f"Remove planted text: {t['title']}", "proofroom", [
+            {"target": t, "field": "content", "before": html, "after": html.replace(q["text"], ""), "source": "code", "risk": "normal", "finding": None,
+             "reason": "remove hidden text that gives orders to assistants" if q["where"] != "visible text" else "remove text that gives orders to assistants",
+             "base_modified": p["modified"]}], [])
+        q = _held_text(store, qid, user)
+        q["status"], q["by"], q["set"] = "removing", user["login"], cs["id"]
+        store.save()
+    return cs
 
 
 def apply(store, cs_id, wp_as_approver, user):
@@ -534,16 +778,23 @@ def rollback(store, cs_id, wp_as_user, user):
 
 
 @_tx
-def set_policy(store, user, protected=None, max_items=None):
+def set_policy(store, user, protected=None, max_items=None, agent=None):
     if not ({"editor", "administrator"} & set(user["roles"])):
         raise Refused("only an editor can change the policy")
     pol = store.data["policy"]
     if protected is not None:
-        pol["protected"] = sorted(set(int(x) for x in protected))
+        if not isinstance(protected, (list, set, tuple)) or any(isinstance(x, bool) or not isinstance(x, int) for x in protected):
+            raise Refused("protected must be a list of page ids")
+        pol["protected"] = sorted(set(protected))
+    if agent is not None:
+        why = guard.check_policy(agent)
+        if why:
+            raise Refused(why)
+        pol["agent"] = copy.deepcopy(agent)
     if max_items is not None:
         if not 1 <= int(max_items) <= MAX_ITEMS:
             raise Refused(f"max edits per change set must be between 1 and {MAX_ITEMS}")
         pol["max_items"] = int(max_items)
-    store.log(user["login"], "policy", **pol)
+    store.log(user["login"], "policy", protected=pol["protected"], max_items=pol["max_items"], agent=agent is not None)
     store.save()
     return pol

@@ -68,6 +68,15 @@ There is no approve, apply, publish or delete tool. In `WPMCP_MODE=read` only th
 - **Judgement stays with people.** The server won't propose changing "2023" to "2026" in a product round-up, because the article says what was tested in 2023. Duplicate titles, thin content and orphan posts go to a person.
 - **Reversible.** WordPress keeps a revision of every post. Rollback restores every field, unless someone has edited it again since; in that case it refuses and says so.
 
+## Merging, limits and releases
+
+- **Three-way merge.** If a page changes during the review, the live text and the proposal are merged by block and by sentence. Changes with untouched text between them merge; the rest are conflicts for a person. Merged text has to be approved again.
+- **Agent policy.** Each tool has an hourly limit. A change set may touch a limited number of pages, and an edit may change a limited share of a page. Large change sets need two people. `guard.replay` runs the recorded call log through other limits.
+- **Planted instructions.** Text on a page that gives orders to an assistant is cut out of tool results, the page is closed to the agent until an editor clears it, and change sets from that session need two approvals.
+- **Releases in waves.** Image texts first, search visibility last, and a page always before the pages that will link to it. After each wave the public pages are fetched and compared with before. If one got worse, everything is put back.
+
+Try it: `python -m wpmcp rehearse error` (or `outage`, `noindex`, `plugin`, `edited`).
+
 ## Run it
 
 ```bash
@@ -107,7 +116,10 @@ Every request needs `Authorization: Bearer <token>`; a token belongs to one Word
 | Endpoint | What it does |
 |---|---|
 | `GET /api/changesets` | Change sets with edits, decisions and read-back results  |
-| `POST /api/changesets/{id}/apply` | Queue the approved edits for the write window |
+| `POST /api/changesets/{id}/items/{n}` | Decide, rewrite or settle a conflict |
+| `POST /api/changesets/{id}/merge`, `approve`, `reject`, `reopen`, `follow_up` | Review |
+| `POST /api/releases/preview`, `/api/releases`, `/api/releases/{id}/cancel` | Waves and site impact; release one or more change sets |
+| `PUT /api/policy`, `POST /api/quarantine/{id}/release` or `remove`, `POST /api/calls/{seq}/replay` | The agent |
 | `POST /api/changesets/{id}/rollback` | Queue a rollback |
 | `POST /api/audit/run`, `GET /api/health-history` | The site audit and its history |
 | `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs` | Records, for editors and admins |
@@ -120,6 +132,7 @@ Every request needs `Authorization: Bearer <token>`; a token belongs to one Word
 - `wpmcp/wp.py`: WordPress REST client with application passwords and pagination.
 - `wpmcp/audit.py`: every check with evidence, the health score and the internal link finder.
 - `wpmcp/changes.py`: change sets, per-edit decisions and rewrites, approval rules, the policy, the stale check, partial apply and rollback.
+- `wpmcp/merge.py`, `guard.py`, `impact.py`, `release.py`: the merge, the agent policy, the site-wide impact and the release waves. `web/rules.js` is the same rules in the browser; `tests/test_parity.py` runs both on the same input.
 - `wpmcp/drafts.py`: Claude's drafts and the checks on them.
 - `wpmcp/fixture.py`: the demo site, served over a small copy of the WordPress REST API. It has the same paths, fields, Basic auth, roles, error codes and revisions, so tests run the real client over real HTTP.
 - `wpmcp/evals.py`: scores the audit on the planted problems (all found, no false alarms). It also tries every way around approval: Claude approving itself, an author approving others' posts, applying unapproved sets, editing or publishing directly with Claude's credentials, deleting, and applying after someone else edited the post.

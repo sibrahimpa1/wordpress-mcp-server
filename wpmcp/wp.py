@@ -114,6 +114,20 @@ class WP:
                 break
         return out
 
+    def public(self, path):
+        """A page as an anonymous visitor gets it: (status, HTML). Only ever asks the configured site."""
+        if not path.startswith("/") or path.startswith("//"):
+            raise WPError(400, "bad_path", "not a path on this site")
+        u = urllib.parse.urlsplit(self.origin)
+        req = urllib.request.Request(f"{u.scheme}://{u.netloc}" + urllib.parse.quote(path, safe="/%-._~"), headers={"User-Agent": "wpmcp/2.0", "Cache-Control": "no-cache"})
+        try:
+            with OPENER.open(req, timeout=self.timeout) as r:
+                return r.status, r.read(MAX_BYTES).decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(65536).decode("utf-8", "replace")
+        except (urllib.error.URLError, socket.timeout, OSError) as e:
+            raise WPError(0, "unreachable", f"the site did not answer ({type(getattr(e, 'reason', e)).__name__})") from None
+
     def me(self):
         return self._call("GET", "/users/me", query={"context": "edit"})[0]
 

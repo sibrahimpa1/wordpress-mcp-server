@@ -5,19 +5,27 @@ exposes tools to read the site, audit it, propose fixes and edits, and create
 drafts. It has no tool to approve, apply, publish or delete: approval happens
 in the review console, by a person, with their own WordPress permissions.
 
+Every call passes the agent policy (guard.py), is written to the call log, and has planted
+instructions cut out of its result before the agent sees it.
+
 Environment:
   WP_URL, WP_USER, WP_APP_PASSWORD   the site and the MCP user's application password
   WPMCP_STORE                        where change sets are kept (default ./wpmcp-changes.json)
   WPMCP_MODE                         "propose" (default) or "read" (no proposals or drafts)
   WPMCP_REDIRECTS                    optional JSON file of old path -> new path
 """
+import copy
+import hashlib
 import json
 import os
 import sys
+import tempfile
+import time
 import traceback
 
 from . import audit as A
 from . import changes as C
+from . import guard
 from .wp import WP, WPError
 
 PROTOCOL = "2025-06-18"
@@ -113,16 +121,151 @@ class RpcError(Exception):
         self.code = code
 
 
+KEEP_CALLS, KEEP_ARGS = 1000, 20_000
+
+
+def summary(name, out):
+    """One line about a result, for the call log."""
+    if name == "site_overview":
+        return f"{out['published_posts']} posts, {out['published_pages']} pages"
+    if name == "search_content":
+        return f"{len(out['results'])} results"
+    if name == "get_content":
+        return f"{A.word_count(out['content'])} words"
+    if name == "audit_site":
+        return f"{len(out['findings'])} findings, health {out['health']}"
+    if name in ("propose_fixes", "propose_edit"):
+        return f"{out['edits']} edit{'' if out['edits'] == 1 else 's'} proposed"
+    if name == "create_draft":
+        return "draft saved"
+    if name == "list_change_sets":
+        return f"{len(out['change_sets'])} change sets"
+    return f"{len(out['items'])} edits, {out['status']}"
+
+
+def digest(out):
+    return hashlib.sha256(json.dumps(out, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
 class Server:
-    def __init__(self, wp, store, mode="propose", redirects=None):
-        self.wp, self.store, self.mode, self.redirects = wp, store, mode, redirects or {}
+    def __init__(self, wp, store, mode="propose", redirects=None, clock=time.time):
+        self.wp, self.store, self.mode, self.redirects, self.clock = wp, store, mode, redirects or {}, clock
         self.last_audit = []
+        self.session, self.client, self.exposed, self._check = None, "", set(), None
+
+    # ---------------------------------------------------------------- policy and call log
+    def run(self, name, args):
+        """One tool call: policy, call log, the tool itself, then the result without planted text."""
+        self._known(name, args)
+        started = time.monotonic()
+        with self.store.tx():
+            calls = self.store.data["calls"]
+            if self.session is None:
+                self.session = f"S-{max([int(c['session'][2:]) for c in calls] or [0]) + 1}"
+            entry = {"seq": calls[-1]["seq"] + 1 if calls else 1, "session": self.session, "client": self.client, "t": round(self.clock(), 3),
+                     "tool": name, "target": args.get("id") if isinstance(args.get("id"), int) else None, "outcome": "started",
+                     "args": args if len(json.dumps(args)) <= KEEP_ARGS else None}
+            no = guard.decide(self.policy(), calls, entry)
+            if no:
+                entry.update(outcome="blocked", blocked=True, **no)
+            calls.append(entry)
+            del calls[:-KEEP_CALLS]
+            self.store.save()
+        if no:
+            raise C.Blocked(no["rule"], no["why"])
+
+        def check(facts):
+            v = guard.decide(self.policy(), [c for c in self.store.data["calls"] if c["seq"] < entry["seq"]], dict(entry, facts=facts))
+            if v:
+                raise C.Blocked(v["rule"], v["why"], facts)
+
+        self._check, end = check, {}
+        try:
+            out = self.call(name, args)
+            end = {"outcome": "ok", "result": summary(name, out)}
+            if isinstance(out, dict) and out.get("change_set"):
+                end.update(set=out["change_set"], facts=self.store.get(out["change_set"])["facts"])
+            else:
+                end["digest"] = digest(out)
+            out, held = self.shield(out, entry["seq"])
+            if held:
+                end["withheld"] = held
+                self.exposed |= set(held)
+            return out
+        except C.Blocked as e:
+            end = {"outcome": "blocked", "blocked": True, "rule": e.rule, "why": str(e), "facts": e.facts}
+            raise
+        except (C.Refused, WPError) as e:
+            end = {"outcome": "refused", "why": str(e)[:500]}
+            raise
+        except Exception:
+            end = {"outcome": "error"}
+            raise
+        finally:
+            self._check = None
+            with self.store.tx():
+                e = next((c for c in reversed(self.store.data["calls"]) if c["seq"] == entry["seq"]), None)
+                if e is not None:
+                    e.update(end, ms=round((time.monotonic() - started) * 1000))
+                    self.store.save()
+
+    def policy(self):
+        return self.store.data["policy"]["agent"]
+
+    def shield(self, out, seq):
+        """The result with planted instructions cut out, and the quarantine ids."""
+        held = []
+
+        def walk(v, page, field):
+            if isinstance(v, dict):
+                at = v if isinstance(v.get("id"), int) else v.get("target")
+                if isinstance(at, dict) and isinstance(at.get("id"), int):
+                    page = {"id": at.get("on") or at["id"], "type": at.get("type", "post"), "title": str(at.get("title") or at["id"])}
+                return {k: walk(x, page, k) for k, x in v.items()}
+            if isinstance(v, list):
+                return [walk(x, page, field) for x in v]
+            if isinstance(v, str) and len(v) > 12:
+                page = page or {"id": 0, "type": "site", "title": "Site"}
+                for text, qid in C.withhold(self.store, page, field, guard.scan(v), self.session, seq):
+                    v = v.replace(text, guard.WITHHELD + qid + "]")
+                    if qid not in held:
+                        held.append(qid)
+            return v
+        out = walk(out, None, None)
+        return out, held
+
+    def replay(self, seq):
+        """Run a logged call again on the site as it is now. Nothing is stored: proposals are built
+        in a copy of the change-set file, and drafts are not created."""
+        c = next((x for x in self.store.refresh()["calls"] if x["seq"] == seq), None)
+        if c is None:
+            raise C.Refused(f"no call {seq}")
+        if c.get("args") is None:
+            raise C.Refused("this call's arguments were too long to keep")
+        if c["tool"] == "create_draft":
+            raise C.Refused("a draft can't be replayed without creating it")
+        with tempfile.TemporaryDirectory(prefix="proofroom-") as d:
+            copy_ = C.Store(os.path.join(d, "changes.json"))
+            copy_.data = copy.deepcopy(self.store.data)
+            for s in copy_.data["sets"]:
+                s["status"] = "closed"  # so the same proposal is not refused as a repeat
+            s = Server(self.wp, copy_, "propose", self.redirects, self.clock)
+            before = {k: c.get(k) for k in ("outcome", "result", "why")}
+            s._check = lambda facts: None
+            try:
+                out = s.call(c["tool"], c["args"])
+                now = {"outcome": "ok", "result": summary(c["tool"], out), "why": None}
+                same = digest(out) == c["digest"] if c.get("digest") else now["result"] == before["result"]
+            except (C.Refused, WPError) as e:
+                now = {"outcome": "refused", "result": None, "why": str(e)[:500]}
+                same = c["outcome"] == "refused" and now["why"] == before["why"]
+        return {"seq": seq, "then": before, "now": now, "same": same}
 
     def tools(self):
         return [t for t in TOOLS if t["read"] or self.mode == "propose"]
 
     # ---------------------------------------------------------------- tools
-    def call(self, name, args):
+    def _known(self, name, args):
         if name not in {t["name"] for t in self.tools()}:
             if name in {t["name"] for t in TOOLS}:
                 raise C.Refused(f"{name} is turned off: the server runs in {self.mode} mode")
@@ -130,6 +273,10 @@ class Server:
         why = invalid(args, next(t for t in TOOLS if t["name"] == name)["inputSchema"])
         if why:
             raise RpcError(-32602, why)
+
+    def call(self, name, args):
+        """The tool itself. The protocol goes through run(), which adds the policy and the log."""
+        self._known(name, args)
         wp = self.wp
         if name == "site_overview":
             me = wp.me()
@@ -159,7 +306,7 @@ class Server:
         if name == "propose_fixes":
             if not self.last_audit:
                 self.call("audit_site", {})
-            cs = C.propose(self.store, wp, self.last_audit, args["title"], ids=args.get("finding_ids"), who=wp.user)
+            cs = C.propose(self.store, wp, self.last_audit, args["title"], ids=args.get("finding_ids"), who=wp.user, check=self._check, exposed=self.exposed)
             fixed = {x for it in cs["items"] for x in str(it["finding"]).split(", ")}
             n = len(wp.list("posts")) + len(wp.list("pages"))
             return {"change_set": cs["id"], "edits": len(cs["items"]), "skipped": cs["skipped"], "status": cs["status"],
@@ -167,7 +314,7 @@ class Server:
                     "next": "A person reviews and approves this in the review console. Nothing has changed on the site."}
         if name == "propose_edit":
             fields = {k2: args[k1] for k1, k2 in (("title", "title"), ("content", "content"), ("meta_description", "meta._seo_description")) if k1 in args}
-            cs = C.edit_proposal(self.store, wp, args["type"], args["id"], fields, args["reason"], who=wp.user)
+            cs = C.edit_proposal(self.store, wp, args["type"], args["id"], fields, args["reason"], who=wp.user, check=self._check, exposed=self.exposed)
             return {"change_set": cs["id"], "edits": len(cs["items"]), "status": cs["status"]}
         if name == "create_draft":
             what = C.active_html("", args["content"])
@@ -196,8 +343,11 @@ class Server:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "params must be an object"}}
         try:
             if method == "initialize":
+                self.session, self.exposed = None, set()
+                info = params.get("clientInfo")
+                self.client = str(info.get("name", ""))[:80] if isinstance(info, dict) else ""
                 asked = params.get("protocolVersion")
-                result = {"protocolVersion": asked if asked in SUPPORTED else PROTOCOL, "serverInfo": {"name": "wordpress-mcp", "title": "WordPress (safe edits)", "version": VERSION},
+                result = {"protocolVersion": asked if asked in SUPPORTED else PROTOCOL, "serverInfo": {"name": "wordpress-mcp", "title": "Proofroom for WordPress", "version": VERSION},
                           "capabilities": {"tools": {"listChanged": False}, "resources": {}, "prompts": {}},
                           "instructions": "Read and audit the WordPress site, then propose fixes. Every change waits for a person's approval in the review console."}
             elif method == "ping":
@@ -208,7 +358,7 @@ class Server:
             elif method == "tools/call":
                 name, args = params.get("name"), params.get("arguments") or {}
                 try:
-                    out = self.call(name, args)
+                    out = self.run(name, args)
                     result = {"content": [{"type": "text", "text": json.dumps(out, indent=1)}], "structuredContent": out, "isError": False}
                 except (C.Refused, WPError) as e:
                     result = {"content": [{"type": "text", "text": f"Refused: {e}"}], "isError": True}

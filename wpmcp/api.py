@@ -138,13 +138,59 @@ def make_app(svc, tokens, worker=None):
     def changesets(user: str = reader):
         return svc.cs.refresh()["sets"]
 
-    @app.post("/api/changesets/{cs_id}/apply", status_code=202)
-    def apply(cs_id: str, user: str = reader):
-        return guard(svc.apply, user, cs_id)
+    @app.get("/api/state")
+    def state(user: str = reader):
+        return guard(svc.state, user)
 
-    @app.post("/api/changesets/{cs_id}/rollback", status_code=202)
-    def rollback(cs_id: str, user: str = reader):
-        return guard(svc.rollback, user, cs_id)
+    @app.post("/api/changesets/{cs_id}/items/{n}")
+    def item(cs_id: str, n: int, body: dict = Body(...), user: str = reader):
+        """{"decision": "accepted" | "rejected" | null, "note": ""} or {"text": "..."} or {"choices": {"0": "live"}}"""
+        if "choices" in body:
+            return guard(svc.review, user, "settle", cs_id, n, body["choices"])
+        if "text" in body:
+            return guard(svc.review, user, "revise", cs_id, n, str(body["text"]))
+        return guard(svc.review, user, "decide", cs_id, n, body.get("decision"), str(body.get("note", ""))[:1000])
+
+    @app.post("/api/changesets/{cs_id}/{what}")
+    def review(cs_id: str, what: str, body: dict = Body(default={}), user: str = reader):
+        note = [str(body.get("note", ""))[:1000]] if what in ("approve", "reject") else []
+        if what == "apply":
+            return JSONResponse(guard(svc.apply, user, cs_id), 202)
+        if what == "rollback":
+            return JSONResponse(guard(svc.rollback, user, cs_id), 202)
+        if what not in ("approve", "reject", "merge", "follow_up", "reopen"):
+            raise HTTPException(404, "Not found.")
+        return guard(svc.review, user, what, cs_id, *note)
+
+    @app.post("/api/releases/preview")
+    def preview(body: dict = Body(...), user: str = Depends(may("review"))):
+        return guard(lambda: svc.preview(svc.wp(user), _ids(body)))
+
+    @app.post("/api/releases", status_code=202)
+    def release(body: dict = Body(...), user: str = reader):
+        return guard(lambda: svc.release(user, _ids(body), body.get("now") is True))
+
+    @app.post("/api/releases/{rid}/cancel")
+    def cancel(rid: str, user: str = reader):
+        return guard(svc.cancel, user, rid)
+
+    @app.put("/api/policy")
+    def policy(body: dict = Body(...), user: str = reader):
+        return guard(lambda: svc.set_policy(user, **{k: body.get(k) for k in ("protected", "max_items", "agent")}))
+
+    @app.post("/api/quarantine/{qid}/{what}")
+    def quarantine(qid: str, what: str, user: str = reader):
+        if what not in ("release", "remove"):
+            raise HTTPException(404, "Not found.")
+        return guard(svc.quarantine, user, qid, what)
+
+    @app.get("/api/calls")
+    def calls(user: str = records):
+        return svc.cs.refresh()["calls"]
+
+    @app.post("/api/calls/{seq}/replay")
+    def replay(seq: int, user: str = reader):
+        return guard(svc.replay, user, seq)
 
     @app.post("/api/audit/run", status_code=202)
     def run_audit(user: str = reader):
@@ -201,6 +247,13 @@ def make_app(svc, tokens, worker=None):
         return JSONResponse({"ok": ok}, 200 if ok else 503)
 
     return app
+
+
+def _ids(body):
+    ids = body.get("sets")
+    if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+        raise ValueError("sets must be a list of change set ids")
+    return ids
 
 
 def _json_env(name, default="{}"):
