@@ -4,13 +4,15 @@ An MCP server that lets an AI agent work on a WordPress site, and a review room 
 
 **Demo: https://sibrahimpa1.github.io/wordpress-mcp-server/**
 
-![An edit marked on the page, with its note beside it](docs/screenshots/review.png)
+![Site health, what waits for a person and what the agent did](docs/screenshots/overview.png)
+
+![An edit marked on the page, with its decision beside it](docs/screenshots/review.png)
 
 The demo site, its people, the agent session and the drafts are sample data written for this project. The change sets, the call log and the merge conflict come from running that sample through the real server.
 
 ## What it does
 
-- **Review on the page.** Every edit is marked on the page itself: text, links, headings, image descriptions, and the search result. Accept, reject with a reason, or rewrite with the same checks the draft had to pass.
+- **Review on the page.** Every edit is marked on the page itself: text, links, headings, image descriptions, and the search result. Switch between the changes, before, after and side by side, at desktop or phone width. Accept, reject with a reason, or rewrite with the same checks the draft had to pass.
 - **Merge when the page has moved on.** If someone edits a page while its change set waits, the live text and the proposal are merged by block and by sentence. What overlaps becomes a conflict to settle: live, proposed, both, or your own words. Merged text needs a new approval.
 - **Release in waves.** Several change sets can go out together. Image descriptions go first and search visibility last, and a page always goes before the pages that will link to it. After each wave the public pages are fetched and compared with before. If one shows an error, loses text or drops out of search, the whole release is put back.
 - **See the effect first.** Site health, internal links, clicks from the menu and pages in search, before anything is written. A rehearsal shows what happens if WordPress is down, a plugin changes a value, or a colleague edits a page.
@@ -103,8 +105,8 @@ Where things are: `wpmcp/server.py` (MCP), `wp.py` (REST client), `audit.py`, `c
 - Planted text is found by patterns. New wording can get through, which is why approval does not depend on it.
 - The page check reads HTML. It does not notice a broken layout.
 - Change sets live in one JSON file with a lock, and jobs in SQLite: one service on one machine.
-- The console shows a placeholder for images.
+- The console shows a placeholder for images; the pictures in the demo are drawings.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The console uses the DM Sans font ([OFL](web/fonts/dm-sans-LICENSE.txt)) and Lucide icons (ISC).
