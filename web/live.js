@@ -12,11 +12,13 @@ const Desk = (function () {
     return data;
   }
   const cs = (id) => "/changesets/" + encodeURIComponent(id);
+  /* how often the text shown on this page has been changed; the service refuses a decision on older text */
+  const rev = (id, n) => S.sets.find((s) => s.id === id).items.filter((i) => !n || i.n === n).reduce((t, i) => t + (i.rev || 0), 0);
   const act = {
-    decide: (id, n, decision, note) => call("POST", `${cs(id)}/items/${n}`, { decision, note }),
-    revise: (id, n, text) => call("POST", `${cs(id)}/items/${n}`, { text }),
+    decide: (id, n, decision, note) => call("POST", `${cs(id)}/items/${n}`, { decision, note, rev: rev(id, n) }),
+    revise: (id, n, text, seen) => call("POST", `${cs(id)}/items/${n}`, { text, rev: seen }),
     settle: (id, n, choices) => call("POST", `${cs(id)}/items/${n}`, { choices }),
-    approve: (id) => call("POST", cs(id) + "/approve", {}), reject: (id) => call("POST", cs(id) + "/reject", {}),
+    approve: (id) => call("POST", cs(id) + "/approve", { rev: rev(id) }), reject: (id) => call("POST", cs(id) + "/reject", {}),
     reopen: (id) => call("POST", cs(id) + "/reopen", {}), merge: (id) => call("POST", cs(id) + "/merge", {}),
     followUp: async (id) => (await call("POST", cs(id) + "/follow_up", {})).id,
     release: async (sets, now) => (await call("POST", "/releases", { sets, now })).release,

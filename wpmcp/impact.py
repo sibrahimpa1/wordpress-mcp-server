@@ -39,7 +39,7 @@ def link_targets(html, by_path, host):
 
 def graph(posts, pages):
     items = posts + pages
-    by_path = {A.path_of(i): i for i in items}
+    by_path = {A.page_path(i): i for i in items}
     out = {i["id"]: [t for t in link_targets(i["content"]["raw"], by_path, urlsplit(i["link"]).netloc.lower()) if t != i["id"]] for i in items}
     inbound = {i["id"]: 0 for i in items}
     for ts in out.values():
@@ -57,8 +57,8 @@ def graph(posts, pages):
     return {"out": out, "inbound": inbound, "depth": depth}
 
 
-def measure(posts, pages, media, redirects=None, year=None):
-    f, g, items = A.audit(posts, pages, media, redirects, year), graph(posts, pages), posts + pages
+def measure(posts, pages, media, redirects=None, year=None, live=()):
+    f, g, items = A.audit(posts, pages, media, redirects, year, live), graph(posts, pages), posts + pages
     return {"findings": f, "graph": g, "summary": {
         "health": A.score(f, len(items)),
         "high": sum(x["severity"] == "high" for x in f), "medium": sum(x["severity"] == "medium" for x in f), "low": sum(x["severity"] == "low" for x in f),
@@ -71,10 +71,10 @@ def key(f):
     return f"{f['check']}:{f['target']['id']}:{f.get('media_id') or f.get('href') or ''}"
 
 
-def impact(posts, pages, media, edits, redirects=None, year=None):
-    a = measure(posts, pages, media, redirects, year)
+def impact(posts, pages, media, edits, redirects=None, year=None, live=()):
+    a = measure(posts, pages, media, redirects, year, live)
     after = with_edits(posts, pages, media, edits)
-    b = measure(*after, redirects, year)
+    b = measure(*after, redirects, year, live)
     ka, kb = {key(f) for f in a["findings"]}, {key(f) for f in b["findings"]}
     touched = {e["target"].get("on") or e["target"]["id"] for e in edits}
     was = {i["id"]: i for i in posts + pages}

@@ -82,6 +82,8 @@ class Service:
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
         self.jobs.on_dead = self._on_dead
+        self._night = None
+        self._open = {}  # path -> (opens, when it was asked)
         self.jobs.handler("release.start")(lambda p, j: self._start(p))
         self.jobs.handler("release.check")(lambda p, j: self._check(p))
         self.jobs.handler("release.undo")(lambda p, j: self._undo(p))
@@ -130,8 +132,15 @@ class Service:
         """The waves, and what the whole bundle does to the site. Writes nothing."""
         edits = [dict(it, cs=c) for c in cs_ids for it in C.accepted(self.cs.get(c)) if not it.get("conflict")]
         posts, pages, media = wp.list("posts"), wp.list("pages"), wp.media()
+        live = self.open_paths(wp, posts, pages, edits)
         return {"waves": R.plan(edits, posts, pages, self.s.setting("wave_size")),
-                "impact": I.impact(posts, pages, media, edits, self.redirects, time.gmtime(self.s.clock()).tm_year)}
+                "impact": I.impact(posts, pages, media, edits, self.redirects, time.gmtime(self.s.clock()).tm_year, live)}
+
+    def open_paths(self, wp, posts, pages, edits=()):
+        """Linked addresses that are not posts or pages but do open. Asked at most every ten minutes."""
+        home = {i["id"]: i["link"] for i in posts + pages}
+        more = [(e["after"], home[e["target"]["id"]]) for e in edits if e["field"] == "content" and e["target"]["id"] in home]
+        return A.open_paths(wp, A.unlisted(posts, pages, more), self._open, self.s.clock())
 
     def release(self, user, cs_ids, now=False):
         """Queue approved change sets as one release. Checks first: approved, by this person, no two
@@ -174,7 +183,7 @@ class Service:
             old = self.s.list("releases", "scheduled")
             rid = next((x["id"] for x in old if x["sets"] == cs_ids), None) or f"R-{sum(self.s.counts('releases').values()) + 1}"
             total = 0
-            self.s.put("releases", rid, {"id": rid, "by": user, "sets": cs_ids, "waves": plan["waves"], "impact": plan["impact"], "wave": 0, "delay": delay,
+            self.s.put("releases", rid, {"id": rid, "by": user, "sets": cs_ids, "waves": plan["waves"], "impact": plan["impact"], "wave": 0, "delay": delay, "now": bool(now),
                                          "due": self.s.clock() + delay, "baseline": {}, "events": [], "why": None}, "scheduled")
             for c in cs_ids:
                 cs = self.cs.get(c)
@@ -242,6 +251,14 @@ class Service:
         rel = self._rel(p["rel"])
         if rel["_status"] not in ("scheduled", "running"):
             return {"skipped": rel["_status"]}
+        late = 0.0 if rel.get("now") or rel["_status"] == "running" else self.delay_to_window()
+        if late:  # the service was down when the window was open
+            with self.cs.tx():
+                rel = self._rel(p["rel"])
+                rel["due"] = self.s.clock() + late
+                self._save_rel(rel)
+            self._enqueue("release.start", p, f"start:{p['rel']}:{int(rel['due'])}", late)
+            return {"waits": late}
         wp = self.wp(rel["by"])
         base = {str(x): self._probe(wp, x) for x in self._pages(rel, len(rel["waves"]))}
         with self.cs.tx():
@@ -470,9 +487,12 @@ class Service:
 
     def rollback(self, user, cs_id):
         self._require(user, "changeset.rollback")
-        if self.cs.get(cs_id)["status"] != "applied":
-            raise C.Refused(f"{cs_id} is {self.cs.get(cs_id)['status']}; only applied change sets can be rolled back")
-        return self._enqueue("changeset.rollback", {"cs": cs_id, "user": user}, f"rollback:{cs_id}:{self.cs.get(cs_id).get('release', '')}")
+        C.to_put_back(self.cs, cs_id, self.wp(user))  # say now what would stop it
+        job, key = {"cs": cs_id, "user": user}, f"rollback:{cs_id}:{self.cs.get(cs_id).get('release', '')}"
+        r = self._enqueue("changeset.rollback", job, key)
+        if r["duplicate"] and r["status"] not in ("queued", "retry", "running"):  # an earlier try failed for good
+            r = self._enqueue("changeset.rollback", job, f"{key}:{r['id']}:{self.s.clock()}")
+        return r
 
     def _rollback(self, p):
         try:
@@ -493,8 +513,8 @@ class Service:
     def review(self, user, what, cs_id, *a):
         """decide, revise, approve, reject, merge, settle, follow_up or reopen; refusals are audited."""
         self._require(user, "review")
-        fn = {"decide": lambda p: C.decide_item(self.cs, cs_id, a[0], p, a[1], a[2]),
-              "revise": lambda p: C.revise_item(self.cs, self.wp(user), cs_id, a[0], p, a[1]),
+        fn = {"decide": lambda p: C.decide_item(self.cs, cs_id, a[0], p, *a[1:]),
+              "revise": lambda p: C.revise_item(self.cs, self.wp(user), cs_id, a[0], p, *a[1:]),
               "approve": lambda p: C.approve(self.cs, cs_id, p, *a), "reject": lambda p: C.reject(self.cs, cs_id, p, *a),
               "merge": lambda p: C.merge_live(self.cs, self.wp(user), cs_id, p),
               "settle": lambda p: C.settle_conflict(self.cs, self.wp(user), cs_id, a[0], p, a[1]),
@@ -531,9 +551,11 @@ class Service:
         self._require(user, "review")
         wp, d, open_ = self.wp(user), self.cs.refresh(), self.roles.can(user, "records.read")
         strip = lambda x: dict(x, title={"raw": x["title"]["raw"]}, content={"raw": x["content"]["raw"]})  # noqa: E731
+        posts, pages = [strip(x) for x in wp.list("posts")], [strip(x) for x in wp.list("pages")]
+        waiting = [it for s in d["sets"] if s["status"] in ("proposed", "approved", "stale", "scheduled") for it in s["items"]]
         out = {"site": {"name": self.s.setting("site_name") or self.url.split("//")[1], "url": self.url}, "me": user, "now": self.s.clock(),
                "users": {**{k: {"name": u["name"], "role": u["role"]} for k, u in self.users.items()}, user: dict(self.person(user), role=self._role(user))},
-               "posts": [strip(x) for x in wp.list("posts")], "pages": [strip(x) for x in wp.list("pages")], "media": wp.media(),
+               "posts": posts, "pages": pages, "live": self.open_paths(wp, posts, pages, waiting), "media": wp.media(),
                "redirects": self.redirects, "sets": d["sets"], "policy": d["policy"], "releases": self.s.list("releases"),
                "settings": {k: self.s.setting(k) for k in DEFAULT_SETTINGS}, "log": d["log"][-300:],
                "tools": [{k: t[k] for k in ("name", "title", "description", "read")} for t in TOOLS],
@@ -548,6 +570,14 @@ class Service:
         self._require(user, "audit.run")
         return self._enqueue("site.audit", {"day": day, "user": user}, f"audit:{day}")
 
+    def nightly(self):
+        """Queue tonight's audit once, from 02:00 UTC on."""
+        now = time.gmtime(self.s.clock())
+        day = time.strftime("%Y-%m-%d", now)
+        if now.tm_hour >= 2 and day != self._night and self.creds:
+            self._enqueue("site.audit", {"day": day, "user": None}, f"audit:{day}")
+            self._night = day
+
     def _audit(self, p):
         login = p.get("user")
         if not self.creds.get(login):  # an admin of this service may have no WordPress login of their own
@@ -557,7 +587,7 @@ class Service:
             posts, pages, media = wp.list("posts"), wp.list("pages"), wp.media()
         except WPError as e:
             raise ConnectionError(str(e))
-        found = A.audit(posts, pages, media, self.redirects, time.gmtime(self.s.clock()).tm_year)
+        found = A.audit(posts, pages, media, self.redirects, time.gmtime(self.s.clock()).tm_year, self.open_paths(wp, posts, pages))
         score = A.score(found, len(posts) + len(pages))
         keys = sorted({f"{f['check']}:{f.get('target', {}).get('id', f.get('id', ''))}" for f in found})
         prev = self.s.list("health", limit=1000)
@@ -596,9 +626,13 @@ class Worker:
         self.svc, self.interval, self._stop = svc, interval, threading.Event()
         self.thread = threading.Thread(target=self._loop, name="proofroom-worker", daemon=True)
 
+    def tick(self):
+        self.svc.nightly()
+
     def _loop(self):
         while not self._stop.is_set():
             try:
+                self.tick()
                 while not self._stop.is_set() and self.svc.jobs.run_due(limit=1):
                     pass
             except Exception:  # noqa: BLE001 - a full disk or locked file must not end the worker

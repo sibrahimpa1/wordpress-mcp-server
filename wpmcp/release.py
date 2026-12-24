@@ -23,7 +23,7 @@ def node_key(target):
 def plan(edits, posts, pages, size=3):
     """edits: [{cs, n, target, field, before, after, risk}]. Returns the waves."""
     items = {i["id"]: i for i in posts + pages}
-    by_path = {A.path_of(i): i for i in items.values()}
+    by_path = {A.page_path(i): i for i in items.values()}
     inbound = I.graph(posts, pages)["inbound"]
     nodes = {}
     for e in edits:
@@ -65,8 +65,8 @@ def read_page(status, html):
 def gate(before, now, delta_words=0):
     """Why this page is worse than before the release, or None."""
     if now["status"] != 200:
-        return f"answers {now['status']}"
-    if now["error"]:
+        return f"answers {now['status']}" if now["status"] != before["status"] else None
+    if now["error"] and not before["error"]:
         return "shows an error message"
     if now["h1"] == 0 and before["h1"] > 0:
         return "lost its heading"

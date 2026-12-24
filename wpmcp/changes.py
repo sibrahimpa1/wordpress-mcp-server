@@ -7,11 +7,14 @@ the approver's application password does the writing.
 """
 import copy
 import json
+import logging
 import os
 import re
 import time
 import threading
+from collections import Counter
 from contextlib import contextmanager
+from html.parser import HTMLParser
 from pathlib import Path
 
 try:
@@ -24,6 +27,8 @@ from . import drafts
 from . import guard
 from . import merge as M
 from .wp import WPError
+
+log = logging.getLogger("wpmcp")
 
 ALLOWED_FIELDS = {"title", "content", "meta._seo_description", "meta._seo_noindex", "alt_text"}
 MAX_ITEMS = 25
@@ -122,7 +127,7 @@ def _tx(fn):
 
 ACTIVE = [
     ("a script", r"<\s*script\b"), ("an embedded frame", r"<\s*(?:iframe|object|embed|frame)\b"), ("a form", r"<\s*(?:form|input|button)\b"),
-    ("an event handler", r"<[^>]*\son[a-z]+\s*="), ("a script link", r"(?:href|src|action)\s*=\s*[\"']?\s*(?:javascript|vbscript|data)\s*:"),
+    ("an event handler", r"<[^>]*[\s/\"']on[a-z]+\s*="), ("a script link", r"(?:href|src|action)\s*=\s*[\"']?\s*(?:javascript|vbscript|data)\s*:"),
     ("a style or meta tag", r"<\s*(?:style|meta|link|base|svg)\b"),
 ]
 
@@ -135,7 +140,42 @@ def active_html(before, after):
     for what, rx in ACTIVE:
         if len(re.findall(rx, a, re.I)) > len(re.findall(rx, b, re.I)):
             return what
-    return None
+    new = _runs(a) - _runs(b)  # the same number of scripts is not the same scripts
+    return next(iter(new))[0] if new else None
+
+
+class _Runs(HTMLParser):
+    """Everything in the HTML that runs, loads or posts something, read the way a browser reads tags."""
+    TAGS = {"script": "a script", **dict.fromkeys(("iframe", "object", "embed", "frame"), "an embedded frame"), **dict.fromkeys(("form", "input", "button"), "a form"),
+            **dict.fromkeys(("style", "meta", "link", "base", "svg", "math"), "a style or meta tag")}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.found, self.inside = Counter(), None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.TAGS:
+            self.found[(self.TAGS[tag], tag, tuple(attrs))] += 1
+            self.inside = tag if tag in ("script", "style") else None
+        for k, v in attrs:
+            if k.startswith("on"):
+                self.found[("an event handler", k, v)] += 1
+            elif re.match(r"(?:javascript|vbscript|data):", re.sub(r"[\s\x00-\x1f]", "", v or ""), re.I) and not (tag == "img" and k == "src"):
+                self.found[("a script link", k, v)] += 1
+
+    def handle_endtag(self, tag):
+        self.inside = None
+
+    def handle_data(self, data):
+        if self.inside:
+            self.found[(self.TAGS[self.inside], "text", data.strip())] += 1
+
+
+def _runs(html):
+    p = _Runs()
+    p.feed(html)
+    p.close()
+    return p.found
 
 
 def _entities(h):
@@ -148,11 +188,29 @@ def _kind(t):
     return "posts" if t == "post" else "pages"
 
 
-def fix_items(wp, findings, ids=None, policy=None, closed=None):
+def fix_items(wp, findings, ids=None, policy=None, closed=None, gone=()):
     """Turn findings into proposed edits. Code fixes what code can; the model drafts
-    alt text, meta descriptions and titles, and code checks every draft."""
+    alt text, meta descriptions and titles, and code checks every draft. gone: findings the site
+    no longer has, because someone fixed them since the audit."""
     items, skipped = [], []
-    cache = {}
+    cache, pictures = {}, {}
+
+    def drafted(f, kind, key, ctx, check, what):
+        """A checked draft, or None with the reason in skipped."""
+        try:
+            d = drafts.draft(kind, key, ctx)
+        except Exception as e:  # noqa: BLE001 - one failed draft must not lose the others
+            log.warning("draft failed", extra={"ctx": {"finding": f["id"], "error": type(e).__name__}})
+            skipped.append({"finding": f["id"], "reason": f"the model could not draft the {what}; try again later"})
+            return None
+        if d is None:
+            skipped.append({"finding": f["id"], "reason": f"no draft of the {what}; turn on live drafts (WPMCP_LIVE=1) or use propose_edit"})
+            return None
+        why = check(d)
+        if why:
+            skipped.append({"finding": f["id"], "reason": f"The drafted {what} was rejected: {why}", "draft": d})
+            return None
+        return d
 
     def post(t):
         key = (t["type"], t["id"])
@@ -183,12 +241,18 @@ def fix_items(wp, findings, ids=None, policy=None, closed=None):
         if ids and f["id"] not in ids:
             continue
         t = f["target"]
+        if f["id"] in gone:
+            skipped.append({"finding": f["id"], "reason": "already fixed on the site since the audit"})
+            continue
         if t["id"] in protected:
             skipped.append({"finding": f["id"], "reason": protected[t["id"]]})
             continue
         if f["check"] == "orphan":
             published = published if published is not None else wp.list("posts")
-            target = next(x for x in published if x["id"] == t["id"])
+            target = next((x for x in published if x["id"] == t["id"]), None)
+            if target is None:
+                skipped.append({"finding": f["id"], "reason": "this post is no longer published"})
+                continue
             spots = [(src, m) for src, m in A.link_spots(published, target, A.phrases_for(t["title"])) if src["id"] not in protected]
             if spots:
                 src, text = spots[0]
@@ -211,40 +275,38 @@ def fix_items(wp, findings, ids=None, policy=None, closed=None):
         t = dict(t, author=p["author"])
         if f["check"] == "missing_alt":
             m = media[f["media_id"]]
-            d = drafts.draft("alt", m["id"], {"caption": m.get("caption", ""), "post_title": t["title"]})
-            why = drafts.check_alt(d)
-            if why:
-                skipped.append({"finding": f["id"], "reason": f"The drafted alt text was rejected: {why}", "draft": d})
+            if m["id"] in pictures:  # the same image on another page: one alt text covers both
+                pictures[m["id"]]["finding"] += ", " + f["id"]
                 continue
-            items.append({"target": {"type": "media", "id": m["id"], "title": m["file"], "on": t["id"], "author": p["author"]}, "field": "alt_text",
+            d = drafted(f, "alt", m["id"], {"caption": m.get("caption", ""), "post_title": t["title"]}, drafts.check_alt, "alt text")
+            if d is None:
+                continue
+            pictures[m["id"]] = it = ({"target": {"type": "media", "id": m["id"], "title": m["file"], "on": t["id"], "author": p["author"]}, "field": "alt_text",
                           "before": m["alt_text"], "after": d, "source": "claude", "risk": "normal", "finding": f["id"],
                           "reason": "describe the image for screen readers and image search", "base_modified": None})
+            items.append(it)
         elif f["check"] in ("missing_meta", "duplicate_meta"):
-            d = drafts.draft("meta", t["id"], {"title": t["title"]})
-            why = drafts.check_meta(d, A.text_of(p["content"]["raw"]))
-            if why:
-                skipped.append({"finding": f["id"], "reason": f"The drafted meta description was rejected: {why}", "draft": d})
+            d = drafted(f, "meta", t["id"], {"title": t["title"]}, lambda d, p=p: drafts.check_meta(d, A.text_of(p["content"]["raw"])), "meta description")
+            if d is None:
                 continue
             items.append({"target": t, "field": "meta._seo_description", "before": p["meta"].get("_seo_description", ""), "after": d,
                           "source": "claude", "risk": "normal", "finding": f["id"], "reason": f["label"].lower(), "base_modified": base})
         elif f["check"] == "title_too_long":
-            d = drafts.draft("title", t["id"], {"title": t["title"]})
-            why = drafts.check_title(d, t["title"])
-            if why:
-                skipped.append({"finding": f["id"], "reason": f"The drafted title was rejected: {why}", "draft": d})
+            d = drafted(f, "title", t["id"], {"title": t["title"]}, lambda d, t=t: drafts.check_title(d, t["title"]), "title")
+            if d is None:
                 continue
             items.append({"target": t, "field": "title", "before": p["title"]["raw"], "after": d, "source": "claude", "risk": "normal",
                           "finding": f["id"], "reason": "keep the title under 60 characters so search results show all of it", "base_modified": base})
         elif f["check"] == "broken_internal_link":
             if f.get("redirect"):
-                fn = lambda h, f=f: h.replace(f'href="{f["href"]}"', f'href="{f["redirect"]}"')
+                fn = lambda h, f=f: A.relink(h, f["href"], f["redirect"])
                 why = f"point the link at {f['redirect']}, where the old guide now lives"
             else:
-                fn = lambda h, f=f: re.sub(r'<a [^>]*href="' + re.escape(f["href"]) + r'"[^>]*>(.*?)</a>', r"\1", h)
+                fn = lambda h, f=f: A.relink(h, f["href"])
                 why = "remove the dead link and keep its text"
             content_edit(t, p, base, f, fn, why)
         elif f["check"] == "h1_in_content":
-            content_edit(t, p, base, f, lambda h: re.sub(r"<h1([\s>])", r"<h2\1", h).replace("</h1>", "</h2>"),
+            content_edit(t, p, base, f, lambda h: re.sub(r"<(/?)h1(?=[\s>])", r"<\1h2", h, flags=re.I),
                          "one H1 per page; the theme already prints the title")
         elif f["check"] == "noindex_important":
             items.append({"target": t, "field": "meta._seo_noindex", "before": True, "after": False, "source": "code", "risk": "high",
@@ -308,8 +370,8 @@ def _add_set(store, title, who, items, skipped, check=None, exposed=()):
         return cs
 
 
-def propose(store, wp, findings, title, ids=None, who="site-agent", check=None, exposed=()):
-    items, skipped = fix_items(wp, findings, ids, store.refresh()["policy"], quarantined(store) if check else None)
+def propose(store, wp, findings, title, ids=None, who="site-agent", check=None, exposed=(), gone=()):
+    items, skipped = fix_items(wp, findings, ids, store.refresh()["policy"], quarantined(store) if check else None, gone)
     if not items:
         raise Refused("nothing to propose: " + "; ".join(s["reason"] for s in skipped) if skipped else "no fixable findings")
     limit = min(MAX_ITEMS, store.data["policy"].get("max_items", MAX_ITEMS))
@@ -380,13 +442,24 @@ def _reviewable(cs, n, user):
     return it
 
 
+def _seen(now, rev):
+    """rev is how often the text had been changed when the person looked at it."""
+    if rev is not None and rev != now:
+        raise Refused("the text changed while you were reading it; look at it again")
+
+
+def rev(cs):
+    return sum(it.get("rev", 0) for it in cs["items"])
+
+
 @_tx
-def decide_item(store, cs_id, n, user, decision, note=""):
+def decide_item(store, cs_id, n, user, decision, note="", seen=None):
     """A reviewer accepts or rejects one edit. Rejected edits and their notes go back to the agent."""
     if decision not in ("accepted", "rejected", None):
         raise ValueError("decision must be accepted, rejected or empty")
     cs = store.get(cs_id)
     it = _reviewable(cs, n, user)
+    _seen(it.get("rev", 0), seen)
     if decision == "accepted" and it.get("conflict"):
         raise Refused(f"item {n} conflicts with a change on the live page; settle that first")
     cs["approvals"] = []  # whoever approved, approved something else
@@ -406,7 +479,7 @@ def _article(wp, it):
     return A.text_of(wp.get(_kind(it["target"]["type"]), it["target"]["id"])["content"]["raw"])
 
 
-def revise_item(store, wp, cs_id, n, user, value):
+def revise_item(store, wp, cs_id, n, user, value, seen=None):
     """A reviewer rewrites a draft. The same checks run on the reviewer's text."""
     it = _reviewable(store.get(cs_id), n, user)
     if it["field"] not in CHECKERS:
@@ -418,9 +491,11 @@ def revise_item(store, wp, cs_id, n, user, value):
     with store.tx():
         cs = store.get(cs_id)
         it = _reviewable(cs, n, user)
+        _seen(it.get("rev", 0), seen)
         if it.get("conflict"):
             raise Refused(f"item {n} conflicts with a change on the live page; settle that first")
         cs["approvals"] = []
+        it["rev"] = it.get("rev", 0) + 1
         it.setdefault("claude_draft", it["after"])
         it["after"], it["edited_by"], it["decision"] = value, user["login"], "accepted"
         store.log(user["login"], "item rewritten", set=cs_id, item=n)
@@ -434,8 +509,9 @@ def approvals_needed(store, cs):
 
 
 @_tx
-def approve(store, cs_id, user, note=""):
+def approve(store, cs_id, user, note="", seen=None):
     cs = store.get(cs_id)
+    _seen(rev(cs), seen)
     if cs["status"] != "proposed":
         raise Refused(f"{cs_id} is {cs['status']}, not waiting for approval")
     if not accepted(cs):
@@ -565,7 +641,7 @@ def _already(it):
 
 def _merged(it, text, live, modified, segs):
     it["merge"] = {"base": it["before"], "proposed": it["after"], "segments": segs}
-    it["before"], it["after"], it["base_modified"] = live, text, modified
+    it["before"], it["after"], it["base_modified"], it["rev"] = live, text, modified, it.get("rev", 0) + 1
     it.pop("conflict", None)
 
 
@@ -620,9 +696,10 @@ def follow_up(store, wp, cs_id, user):
 
 @_tx
 def reopen(store, cs_id, user):
-    """Put a rolled-back or rejected change set back in review, with its decisions but no approvals."""
+    """Put a rolled-back, rejected or approved but unreleased change set back in review, with its
+    decisions but no approvals."""
     cs = store.get(cs_id)
-    if cs["status"] not in ("rolled_back", "rejected"):
+    if cs["status"] not in ("rolled_back", "rejected", "approved"):
         raise Refused(f"{cs_id} is {cs['status']}")
     why = next((w for w in (item_block(user, cs, it) for it in cs["items"]) if w), None)
     if why:
@@ -756,7 +833,8 @@ def _progress(store, cs_id, status=None, applied=None, reset=False):
         store.save()
 
 
-def rollback(store, cs_id, wp_as_user, user):
+def to_put_back(store, cs_id, wp_as_user):
+    """The edits a rollback has to write, or Refused when a person has edited one of them since."""
     cs = store.get(cs_id)
     if cs["status"] not in ("applied", "partial"):
         raise Refused(f"{cs_id} is {cs['status']}; only applied change sets can be rolled back")
@@ -768,7 +846,11 @@ def rollback(store, cs_id, wp_as_user, user):
         if cur != it["after"]:
             raise Refused(f"item {it['n']} was edited again after this change; roll it back by hand from the revisions screen")
         todo.append(it)
-    for it in reversed(todo):
+    return todo
+
+
+def rollback(store, cs_id, wp_as_user, user):
+    for it in reversed(to_put_back(store, cs_id, wp_as_user)):
         _write(wp_as_user, it, it["before"])
     with store.tx():
         cs = store.get(cs_id)
@@ -782,7 +864,7 @@ def rollback(store, cs_id, wp_as_user, user):
 def set_policy(store, user, protected=None, max_items=None, agent=None):
     if not ({"editor", "administrator"} & set(user["roles"])):
         raise Refused("only an editor can change the policy")
-    pol = store.data["policy"]
+    pol = copy.deepcopy(store.data["policy"])  # stored only when every part of it is valid
     if protected is not None:
         if not isinstance(protected, (list, set, tuple)) or any(isinstance(x, bool) or not isinstance(x, int) for x in protected):
             raise Refused("protected must be a list of page ids")
@@ -793,9 +875,10 @@ def set_policy(store, user, protected=None, max_items=None, agent=None):
             raise Refused(why)
         pol["agent"] = copy.deepcopy(agent)
     if max_items is not None:
-        if not 1 <= int(max_items) <= MAX_ITEMS:
+        if isinstance(max_items, bool) or not isinstance(max_items, int) or not 1 <= max_items <= MAX_ITEMS:
             raise Refused(f"max edits per change set must be between 1 and {MAX_ITEMS}")
-        pol["max_items"] = int(max_items)
+        pol["max_items"] = max_items
+    store.data["policy"] = pol
     store.log(user["login"], "policy", protected=pol["protected"], max_items=pol["max_items"], agent=agent is not None)
     store.save()
     return pol

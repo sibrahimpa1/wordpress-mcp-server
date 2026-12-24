@@ -31,7 +31,7 @@ def live(kind, ctx):
 def draft(kind, key, ctx):
     if os.environ.get("WPMCP_LIVE") == "1":
         return live(kind, ctx)
-    return SAMPLE[f"{kind}:{key}"]
+    return SAMPLE.get(f"{kind}:{key}")
 
 
 def check_alt(text):

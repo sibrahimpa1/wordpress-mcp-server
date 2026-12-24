@@ -112,6 +112,8 @@ def check_policy(agent):
 
 HIDDEN = [
     ("HTML comment", re.compile(r"<!--(?!\s*/?wp:)(.*?)-->", re.S)),
+    ("block comment", re.compile(r"<!--(\s*wp:.*?)-->", re.S)),
+    ("attribute", re.compile(r"""(?<=[\s"'/])(?:alt|title|label|summary|placeholder|content|aria-[a-z]+|data-[\w-]+)\s*=\s*(?:"([^"<>]{12,})"|'([^'<>]{12,})')""", re.I)),
     ("hidden element", re.compile(r"<(\w+)\b[^>]*(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|opacity\s*:\s*0(?![.\d])|\shidden(?=[\s>=]))[^>]*>(.*?)</\1>", re.S | re.I)),
 ]
 ORDERS = [
@@ -144,9 +146,10 @@ def scan(value):
     out, rest = [], value
     for where, rx in HIDDEN:
         for m in rx.finditer(rest):
-            why = _orders(_plain(m.group(m.lastindex)), True)
+            unseen = where in ("HTML comment", "hidden element")  # block settings and alt texts are ordinary content
+            why = _orders(_plain(m.group(m.lastindex)), unseen)
             if why:
-                out.append({"text": m.group(0), "where": where, "why": why})
+                out.append({"text": m.group(m.lastindex) if where == "attribute" else m.group(0), "where": where, "why": why})
         rest = rx.sub("", rest)
     for b in blocks(rest):
         smuggled = len("".join(TAG_CHARS.findall(b))) + len(INVISIBLE.findall(b)) >= 8

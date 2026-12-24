@@ -155,12 +155,14 @@ def make_app(svc, tokens, worker=None):
         if "choices" in body:
             return guard(svc.review, user, "settle", cs_id, n, body["choices"])
         if "text" in body:
-            return guard(svc.review, user, "revise", cs_id, n, str(body["text"]))
-        return guard(svc.review, user, "decide", cs_id, n, body.get("decision"), str(body.get("note", ""))[:1000])
+            return guard(svc.review, user, "revise", cs_id, n, str(body["text"]), _rev(body))
+        return guard(svc.review, user, "decide", cs_id, n, body.get("decision"), str(body.get("note") or "")[:1000], _rev(body))
 
     @app.post("/api/changesets/{cs_id}/{what}")
     def review(cs_id: str, what: str, body: dict = Body(default={}), user: str = reader):
-        note = [str(body.get("note", ""))[:1000]] if what in ("approve", "reject") else []
+        note = [str(body.get("note") or "")[:1000]] if what in ("approve", "reject") else []
+        if what == "approve":
+            note.append(_rev(body))
         if what == "apply":
             return JSONResponse(guard(svc.apply, user, cs_id), 202)
         if what == "rollback":
@@ -254,6 +256,12 @@ def make_app(svc, tokens, worker=None):
         return JSONResponse({"ok": ok}, 200 if ok else 503)
 
     return app
+
+
+def _rev(body):
+    """How often the text had been changed when the page was drawn, so nobody decides on text they have not seen."""
+    r = body.get("rev")
+    return r if isinstance(r, int) and not isinstance(r, bool) else None
 
 
 def _ids(body):

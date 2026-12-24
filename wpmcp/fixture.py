@@ -87,6 +87,7 @@ class Store:
         self.revisions = {}
         self.clock = 0
         self.requests = []
+        self.extra = set()    # other addresses that open: archives, a shop
         self.broken = {}      # page id -> what the public page does wrong: "500", "error", "noindex" or "empty"
         self.break_on_save = {}  # the same, but only from the next save of that page on
 
@@ -123,6 +124,8 @@ class Store:
     def public(self, path):
         """The page a visitor gets: (status, HTML)."""
         x = next((p for p in self.posts.values() if ("/blog/" if p["type"] == "post" else "/") + p["slug"] + "/" == path), None)
+        if path in self.extra:
+            return 200, "<h1>Archive</h1>"
         if x is None or x["status"] != "publish":
             return 404, "<h1>Page not found</h1>"
         fault = self.broken.get(x["id"])

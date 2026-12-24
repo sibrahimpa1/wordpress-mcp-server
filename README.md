@@ -14,7 +14,7 @@ The demo site, its people, the agent session and the drafts are sample data writ
 
 - **Review on the page.** Every edit is marked on the page itself: text, links, headings, image descriptions, and the search result. Switch between the changes, before, after and side by side, at desktop or phone width. Accept, reject with a reason, or rewrite with the same checks the draft had to pass.
 - **Merge when the page has moved on.** If someone edits a page while its change set waits, the live text and the proposal are merged by block and by sentence. What overlaps becomes a conflict to settle: live, proposed, both, or your own words. Merged text needs a new approval.
-- **Release in waves.** Several change sets can go out together. Image descriptions go first and search visibility last, and a page always goes before the pages that will link to it. After each wave the public pages are fetched and compared with before. If one shows an error, loses text or drops out of search, the whole release is put back.
+- **Release in waves.** Several change sets can go out together. Image descriptions go first and search visibility last, and a page always goes before the pages that will link to it. After each wave the public pages are fetched and compared with before. If one starts to show an error, loses text or drops out of search, the whole release is put back.
 - **See the effect first.** Site health, internal links, clicks from the menu and pages in search, before anything is written. A rehearsal shows what happens if WordPress is down, a plugin changes a value, or a colleague edits a page.
 - **Limit the agent.** Calls an hour per tool, pages per change set and per day, how much of a page one edit may change, which fields, which pages. Try new limits on past calls before saving them. Large or risky change sets need two people.
 - **Catch planted instructions.** Text on a page that gives orders to an assistant is cut out of what the agent receives, the page is closed to the agent until an editor clears it, and change sets from that session need two approvals.
@@ -65,7 +65,7 @@ Sign in with an API token. Each token belongs to one WordPress login, and that p
 |---|---|---|
 | `site_overview` | read | Site, the MCP user's role, published counts, mode |
 | `search_content`, `get_content` | read | Find and read posts and pages (raw content, meta description, modified time) |
-| `audit_site` | read | Finds missing alt text, broken internal links, missing or duplicate meta descriptions, extra H1s, long or duplicate titles, old years in titles, thin content, orphan posts, and menu pages set to noindex. Each finding has evidence and says whether it's safe to fix or needs a person. |
+| `audit_site` | read | Finds missing alt text, internal links that answer 404, missing or duplicate meta descriptions, extra H1s, long or duplicate titles, old years in titles, thin content, orphan posts, and menu pages set to noindex. Each finding has evidence and says whether it's safe to fix or needs a person. |
 | `propose_fixes` | propose | Turns findings into a change set. Code fixes links, headings and noindex. A model drafts alt text, meta descriptions and titles, and code checks every draft. |
 | `propose_edit` | propose | Suggest a new title, content or meta description for one post |
 | `create_draft` | propose | New post, always saved as a draft |

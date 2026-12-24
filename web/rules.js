@@ -89,23 +89,31 @@
     duplicate_title: ["medium", "person"], thin_content: ["low", "person"], orphan: ["low", "person"],
   };
   const ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
-  const unescape = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (m, e) => e[0] === "#" ? String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : +e.slice(1)) : ENT[e] || m);
+  const point = (n) => n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : "\ufffd";
+  const unescape = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (m, e) => e[0] === "#" ? point(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : +e.slice(1)) : ENT[e] || m);
   const textOf = (html) => unescape(html.replace(/<[^>]+>/g, " "));
   const wordCount = (html) => (textOf(html).match(/\S+/g) || []).length;
-  const links = (html) => [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map((m) => [m[1], m[2]]);
-  const images = (html) => [...html.matchAll(/<img [^>]*class="[^"]*\bwp-image-(\d+)\b[^"]*"[^>]*>/g)].map((m) => +m[1]);
-  const pathOf = (i) => i.link.replace(/^https?:\/\/[^/]+/, "");
+  const links = (html) => [...html.matchAll(/<a\s(?:[^>]*?\s)?href\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([^]*?)<\/a>/gi)].map((m) => [m[1] || m[2], m[3]]);
+  const images = (html) => [...html.matchAll(/<img\s[^>]*class=["'][^"']*\bwp-image-(\d+)\b[^"']*["'][^>]*>/gi)].map((m) => +m[1]);
+  const readable = (path) => path.replace(/(?:%[0-9a-f]{2})+/gi, (m) => { try { return decodeURIComponent(m); } catch (e) { return m; } });
+  const pathOf = (i) => readable(i.link.replace(/^https?:\/\/[^/]+/, "")).replace(/\/?$/, "/");
   const hostOf = (link) => (link.match(/^https?:\/\/([^/?#]*)/i) || ["", ""])[1].toLowerCase();
   function localPath(href, host) {
     const m = href.trim().match(/^(?:([a-z][a-z0-9+.-]*):)?(?:\/\/([^/?#]*))?([^?#]*)/i);
-    const scheme = (m[1] || "").toLowerCase(), path = m[3];
+    const scheme = (m[1] || "").toLowerCase(), path = readable(m[3]);
     if (["", "http", "https"].indexOf(scheme) < 0 || (m[2] && m[2].toLowerCase() !== host) || path[0] !== "/") return null;
     if (/^\/(wp-content\/|wp-admin|wp-json\/)/.test(path) || path.split("/").pop().indexOf(".") >= 0) return null;
     return path.slice(-1) === "/" ? path : path + "/";
   }
+  /* Tags with attributes that differ between two versions, links aside: what the page preview does not show. */
+  function markup(before, after) {
+    const tags = (h) => (h.match(/<[a-z!][^>]*>/gi) || []).filter((t) => !/^<a\s/i.test(t) && /\s\S|^<!--/.test(t));
+    const less = (x, y) => { const rest = y.slice(); return x.filter((t) => { const i = rest.indexOf(t); if (i >= 0) rest.splice(i, 1); return i < 0; }); };
+    return { gone: less(tags(before), tags(after)), added: less(tags(after), tags(before)) };
+  }
   const byId = (items) => new Map(items.map((i) => [i.id, i]));
   const byPath = (items) => new Map(items.map((i) => [pathOf(i), i]));
-  function audit(posts, pages, media, redirects, year) {
+  function audit(posts, pages, media, redirects, year, open) {
     const items = posts.concat(pages), paths = byPath(items), pics = byId(media), out = [], inbound = new Map(items.map((i) => [i.id, 0]));
     const add = (check, i, extra) => out.push(Object.assign({ check, severity: CHECKS[check][0], fix: CHECKS[check][1], target: { type: i.type, id: i.id, title: i.title.raw } }, extra));
     items.forEach((i) => {
@@ -115,7 +123,7 @@
         const p = localPath(href, host);
         if (!p) return;
         if (paths.has(p)) { if (paths.get(p).id !== i.id) inbound.set(paths.get(p).id, inbound.get(paths.get(p).id) + 1); }
-        else if (p !== "/") add("broken_internal_link", i, { href, redirect: (redirects || {})[p] || null });
+        else if (p !== "/" && (open || []).indexOf(p) < 0) add("broken_internal_link", i, { href, redirect: (redirects || {})[p] || null });
       });
       const meta = (i.meta._seo_description || "").trim();
       if (i.type === "page" && i.menu_order === 0 && i.meta._seo_noindex) add("noindex_important", i);
@@ -171,15 +179,15 @@
     while (queue.length) { const x = queue.shift(); out.get(x).forEach((t) => { if (!depth.has(t)) { depth.set(t, depth.get(x) + 1); queue.push(t); } }); }
     return { out, inbound, depth };
   }
-  function measure(site, redirects, year) {
-    const f = audit(site.posts, site.pages, site.media, redirects, year), g = graph(site.posts, site.pages), items = site.posts.concat(site.pages);
+  function measure(site, redirects, year, open) {
+    const f = audit(site.posts, site.pages, site.media, redirects, year, open), g = graph(site.posts, site.pages), items = site.posts.concat(site.pages);
     const sev = (s) => f.filter((x) => x.severity === s).length;
     let n = 0; g.out.forEach((v) => { n += v.length; });
     return { findings: f, graph: g, summary: { health: score(f, items.length), high: sev("high"), medium: sev("medium"), low: sev("low"), indexable: items.filter((i) => !i.meta._seo_noindex).length, links: n, reachable: g.depth.size } };
   }
   const key = (f) => f.check + ":" + f.target.id + ":" + (f.media_id || f.href || "");
   function impact(site, edits, redirects, year) {
-    const a = measure(site, redirects, year), after = withEdits(site, edits), b = measure(after, redirects, year);
+    const a = measure(site, redirects, year, site.live), after = withEdits(site, edits), b = measure(after, redirects, year, site.live);
     const ka = [...new Set(a.findings.map(key))], kb = [...new Set(b.findings.map(key))], touched = new Set(edits.map((e) => e.target.on || e.target.id));
     const was = byId(site.posts.concat(site.pages)), nul = (v) => v === undefined ? null : v, rows = [];
     after.posts.concat(after.pages).forEach((i) => {
@@ -219,8 +227,8 @@
     return waves;
   }
   function gate(before, now, delta) {
-    if (now.status !== 200) return "answers " + now.status;
-    if (now.error) return "shows an error message";
+    if (now.status !== 200) return now.status !== before.status ? "answers " + now.status : null;
+    if (now.error && !before.error) return "shows an error message";
     if (now.h1 === 0 && before.h1 > 0) return "lost its heading";
     if (now.noindex && !before.noindex) return "became hidden from search";
     if (now.words * 10 < (before.words + delta) * 7) return "lost part of its text";
@@ -324,6 +332,6 @@
     return null;
   }
 
-  const R = { accepted, itemBlock, blocks, sentences, words, lcs, rewrite, merge, conflicts, resolve, audit, score, textOf, wordCount, links, images, pathOf, hostOf, localPath, withEdits, graph, measure, key, impact, plan, gate, simulate, facts, decide, replay, secondPerson, DRAFT };
+  const R = { accepted, itemBlock, blocks, sentences, words, lcs, rewrite, merge, conflicts, resolve, audit, score, textOf, wordCount, links, images, markup, pathOf, hostOf, localPath, withEdits, graph, measure, key, impact, plan, gate, simulate, facts, decide, replay, secondPerson, DRAFT };
   if (typeof module !== "undefined" && module.exports) module.exports = R; else root.Rules = R;
 })(this);

@@ -26,6 +26,7 @@ import traceback
 from . import audit as A
 from . import changes as C
 from . import guard
+from . import impact as I
 from .wp import WP, WPError
 
 PROTOCOL = "2025-06-18"
@@ -33,7 +34,7 @@ SUPPORTED = (PROTOCOL, "2025-03-26", "2024-11-05")
 VERSION = "2.0.0"
 MAX_LINE = 2 * 1024 * 1024
 
-GUIDELINES = """Kestrel editorial rules for AI help:
+GUIDELINES = """Editorial rules for AI help:
 - Never change prices, dates or product claims without a source in the article.
 - Alt text describes the image, not the keyword.
 - Changes go live only after an editor approves them in the review console."""
@@ -261,6 +262,10 @@ class Server:
                 same = c["outcome"] == "refused" and now["why"] == before["why"]
         return {"seq": seq, "then": before, "now": now, "same": same}
 
+    def audit(self):
+        posts, pages = self.wp.list("posts"), self.wp.list("pages")
+        return A.audit(posts, pages, self.wp.media(), self.redirects, live=A.open_paths(self.wp, A.unlisted(posts, pages)))
+
     def tools(self):
         return [t for t in TOOLS if t["read"] or self.mode == "propose"]
 
@@ -296,7 +301,7 @@ class Server:
             return {"type": p["type"], "id": p["id"], "title": p["title"]["raw"], "status": p["status"], "link": p["link"],
                     "modified": p["modified"], "meta_description": p["meta"].get("_seo_description", ""), "content": p["content"]["raw"]}
         if name == "audit_site":
-            f = A.audit(wp.list("posts"), wp.list("pages"), wp.media(), self.redirects)
+            f = self.audit()
             if args.get("checks"):
                 f = [x for x in f if x["check"] in args["checks"]]
             self.last_audit = f
@@ -304,13 +309,15 @@ class Server:
             return {"health": A.score(f, n), "findings": f, "fixable": sum(1 for x in f if x["fix"] == "fix"),
                     "need_a_person": sum(1 for x in f if x["fix"] == "person")}
         if name == "propose_fixes":
-            if not self.last_audit:
-                self.call("audit_site", {})
-            cs = C.propose(self.store, wp, self.last_audit, args["title"], ids=args.get("finding_ids"), who=wp.user, check=self._check, exposed=self.exposed)
+            fresh = self.audit()
+            self.last_audit = self.last_audit or fresh
+            there = {I.key(x) for x in fresh}
+            gone = {x["id"] for x in self.last_audit if I.key(x) not in there}
+            cs = C.propose(self.store, wp, self.last_audit, args["title"], ids=args.get("finding_ids"), who=wp.user, check=self._check, exposed=self.exposed, gone=gone)
             fixed = {x for it in cs["items"] for x in str(it["finding"]).split(", ")}
             n = len(wp.list("posts")) + len(wp.list("pages"))
             return {"change_set": cs["id"], "edits": len(cs["items"]), "skipped": cs["skipped"], "status": cs["status"],
-                    "health_now": A.score(self.last_audit, n), "health_if_approved": A.score([x for x in self.last_audit if x["id"] not in fixed], n),
+                    "health_now": A.score(fresh, n), "health_if_approved": A.score([x for x in self.last_audit if x["id"] not in fixed | gone], n),
                     "next": "A person reviews and approves this in the review console. Nothing has changed on the site."}
         if name == "propose_edit":
             fields = {k2: args[k1] for k1, k2 in (("title", "title"), ("content", "content"), ("meta_description", "meta._seo_description")) if k1 in args}

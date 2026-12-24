@@ -91,7 +91,7 @@ const Desk = (function () {
     },
     reopen(id) {
       const cs = set(id);
-      if (["rolled_back", "rejected"].indexOf(cs.status) < 0) no(`${id} is ${cs.status}`);
+      if (["rolled_back", "rejected", "approved"].indexOf(cs.status) < 0) no(`${id} is ${cs.status}`);
       const why = cs.items.map((i) => R.itemBlock(me(), cs, i)).find(Boolean);
       if (why) no(why);
       cs.status = "proposed"; cs.approvals = []; cs.applied = []; delete cs.release; delete cs.verify;
@@ -155,7 +155,6 @@ const Desk = (function () {
       rel.events.filter((e) => e.what === "written").forEach((e) => { const cs = set(e.cs); write(item(cs, e.n), item(cs, e.n).after); cs.applied.push(e.n); cs.verify[e.n] = { ok: true }; });
       rel._status = "live"; S.now = Math.max(S.now, rel.due) + 240;
       rel.sets.forEach((id) => { set(id).status = "applied"; log("applied", { set: id }); });
-      S.quarantine.forEach((q) => { if (q.status === "removing" && rel.sets.indexOf(q.set) >= 0) q.status = "removed"; });
     },
     cancel(rid) {
       need("release.cancel");
@@ -185,7 +184,8 @@ const Desk = (function () {
       need("policy.edit");
       if (!editor()) no("only an editor can clear planted instructions");
       const q = S.quarantine.find((x) => x.id === id);
-      if (q.status !== "open") no(id + " is already settled");
+      const gone = q.status === "removing" && ["rejected", "rolled_back"].indexOf(set(q.set).status) >= 0;
+      if (q.status !== "open" && !gone) no(id + " is already settled");
       if (what === "release") { q.status = "released"; q.by = S.me; log("released withheld text", { quarantine: id }); return null; }
       const p = record(q.page.id), before = p.content.raw;
       const cs = {
@@ -200,7 +200,7 @@ const Desk = (function () {
       need("records.read");
       const c = S.calls.find((x) => x.seq === seq), then = { outcome: c.outcome, result: c.result || null, why: c.why || null };
       let now = then;
-      if (c.tool === "audit_site") { const m = R.measure(S, S.redirects, S.year); now = { outcome: "ok", result: `${m.findings.length} findings, health ${m.summary.health}`, why: null }; }
+      if (c.tool === "audit_site") { const m = R.measure(S, S.redirects, S.year, S.live); now = { outcome: "ok", result: `${m.findings.length} findings, health ${m.summary.health}`, why: null }; }
       else if (c.tool === "site_overview") now = { outcome: "ok", result: `${S.posts.length} posts, ${S.pages.length} pages`, why: null };
       else if (c.tool === "get_content") now = { outcome: "ok", result: R.wordCount(record(c.args.id).content.raw) + " words", why: null };
       else if (c.tool === "search_content") { const q = c.args.query.toLowerCase(); now = { outcome: "ok", result: S.posts.concat(S.pages).filter((p) => (p.title.raw + p.content.raw).toLowerCase().indexOf(q) >= 0).length + " results", why: null }; }

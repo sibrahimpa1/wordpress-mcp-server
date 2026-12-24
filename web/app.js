@@ -257,7 +257,7 @@
   }
   function overview() {
     const open = openSets(), edits = open.concat(S.sets.filter((s) => s.status === "approved")).flatMap((s) => R.accepted(s).filter((i) => !i.conflict).map((i) => Object.assign({ cs: s.id }, i)));
-    const imp = R.impact(S, edits, S.redirects, S.year), a = imp.before, b = imp.after, found = R.audit(S.posts, S.pages, S.media, S.redirects, S.year), left = open.reduce((s, c) => s + waiting(c), 0), records = can("records.read");
+    const imp = R.impact(S, edits, S.redirects, S.year), a = imp.before, b = imp.after, found = R.audit(S.posts, S.pages, S.media, S.redirects, S.year, S.live), left = open.reduce((s, c) => s + waiting(c), 0), records = can("records.read");
     const kinds = Object.keys(CHECK).map((k) => { const n = found.filter((f) => f.check === k).length, gone = imp.resolved.filter((x) => x.indexOf(k + ":") === 0).length; return [k, n, Math.min(n, gone)]; }).filter((x) => x[1]).sort((x, y) => y[1] - x[1]), max = Math.max(1, ...kinds.map((k) => k[1]));
     const blocked = records ? S.calls.filter((c) => c.blocked).length : 0, up = (x, y) => y > x ? h("span", { title: "Once the open edits are live" }, badge(`+${y - x}`, "good", "up")) : null;
     const first = open.find((s) => !s.items.some((i) => i.conflict) && waiting(s)) || open[0], it = first && (order(first).find((i) => !i.decision && i.field === "content") || order(first)[0]), ready = S.sets.filter((s) => s.status === "approved"), going = S.releases.find((r) => ["scheduled", "running", "rolling_back"].indexOf(r._status) >= 0);
@@ -334,7 +334,7 @@
   }
   function actions(cs, it, drift) {
     const out = [], all = !waiting(cs), okd = R.accepted(cs), two = R.secondPerson(S.policy.agent, R.facts(okd), cs.exposed), clash = okd.some((i) => i.conflict);
-    if (["proposed", "stale", "approved"].indexOf(cs.status) >= 0 && drift.length) {
+    if (["proposed", "stale", "approved"].indexOf(cs.status) >= 0 && (drift.length || cs.status === "stale")) {
       out.push(badge("The live page changed", "warn", "alert"));
       out.push(btn([icon("merge"), "Merge"], () => act("merge", [cs.id], (r) => {
         toast(r.conflicts.length ? plural(r.conflicts.length, "conflict") + " to settle" : r.already.length && !r.merged.length ? "The live page already says this" : "Merged with the live page");
@@ -349,7 +349,7 @@
       out.push(btn("Reject all", () => act("reject", [cs.id], () => toast(cs.id + " rejected", () => act("reopen", [cs.id])))));
       out.push(btn([icon("check"), okd.length === cs.items.length ? "Approve all" : `Approve ${okd.length}`], () => act("approve", [cs.id], () => toast(setOf(cs.id).status === "approved" ? cs.id + " approved" : "First approval saved. A second person has to approve too.")),
         { class: "btn primary", disabled: !okd.length || clash || mine || !!blocked, title: clash ? "Settle the conflict first" : mine ? "A second person has to approve" : blocked ? cap(blocked) : null, "data-k": "approve" }));
-    } else if (cs.status === "approved") out.push(link([icon("release"), "Release"], "#release/" + cs.id, { class: "btn primary" }));
+    } else if (cs.status === "approved") out.push(btn([icon("undo"), "Take back"], () => act("reopen", [cs.id], () => toast(cs.id + " is open again"))), link([icon("release"), "Release"], "#release/" + cs.id, { class: "btn primary" }));
     else if (["scheduled", "running", "applying"].indexOf(cs.status) >= 0) out.push(link("Open release", "#release/" + (cs.release || "")));
     else if (["rolled_back", "rejected"].indexOf(cs.status) >= 0) out.push(btn([icon("undo"), "Reopen"], () => act("reopen", [cs.id], () => toast(cs.id + " is open again"))));
     else if (cs.status === "applied" || cs.status === "partial") {
@@ -374,6 +374,8 @@
     const kids = [], ed = ui.edit && ui.edit.key === it.key ? ui.edit : null, l = it.field === "content" && !it.conflict ? linkChange(it) : null;
     if (it.reason && !it.conflict) kids.push(h("p", {}, cap(it.reason)));
     if (l && l.gone.length + l.added.length && l.gone.length + l.added.length <= 4) kids.push(h("p", { class: "addr" }, l.gone.map((x) => h("del", { class: "m" }, x[0])), l.added.map((x) => h("ins", { class: "m", style: "margin:0" }, x[0]))));
+    const code = it.field === "content" && !it.conflict ? R.markup(it.before, it.after) : null;
+    if (code && code.gone.length + code.added.length) kids.push(h("details", { open: code.gone.length + code.added.length < 4 }, h("summary", { class: "small muted" }, "Markup"), h("p", { class: "addr", style: "margin-top:6px" }, code.gone.slice(0, 20).map((x) => h("del", { class: "m" }, x)), code.added.slice(0, 20).map((x) => h("ins", { class: "m", style: "margin:0" }, x)))));
     const by = [it.edited_by ? "Edited by " + person(it.edited_by) : null, it.merge && !it.already ? "Merged with the live page" : null].filter(Boolean);
     if (by.length) kids.push(h("p", { class: "muted small" }, by.join(". ")));
     if (it.note && it.note !== "The live page already says this" && it.decision !== "rejected") kids.push(h("p", { class: "said" }, it.note));
@@ -386,7 +388,7 @@
         kids.push(h("div", { class: "row" },
           btn([icon("check"), it.decision === "accepted" ? "Accepted" : "Accept", it.decision ? null : kbd("A")], () => decide(cs, it, "accepted"), { class: "btn yes" + (!it.decision && !drifted(cs).length ? " primary" : ""), disabled: it.decision === "accepted", "data-k": "accept" }),
           btn([icon("x"), it.decision === "rejected" ? "Rejected" : "Reject", it.decision ? null : kbd("R")], () => decide(cs, it, "rejected"), { class: "btn no", disabled: it.decision === "rejected", "data-k": "reject" })));
-        if (canRewrite(it)) kids.push(btn([icon("pen"), "Rewrite", kbd("E")], () => { ui.edit = { key: it.key, text: it.after }; render(); focus("rewrite"); }, { "data-k": "edit" }));
+        if (canRewrite(it)) kids.push(btn([icon("pen"), "Rewrite", kbd("E")], () => { ui.edit = { key: it.key, text: it.after, rev: it.rev || 0 }; render(); focus("rewrite"); }, { "data-k": "edit" }));
         if (it.decision === "rejected") kids.push(h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act("decide", [cs.id, it.n, "rejected", e.target.elements[0].value.trim()], () => toast("Note saved")); } },
           h("input", { class: "input fill", "aria-label": "Reason for the agent", placeholder: "Reason for the agent", value: it.note || "", maxlength: 1000, "data-k": "why" }), h("button", { class: "btn", style: "flex:none" }, "Save")));
       }
@@ -400,7 +402,7 @@
   function rewriter(cs, it, ed) {
     const passes = (t) => R.DRAFT[it.field](t, it, R.textOf((pageOf(pid(it)) || { content: { raw: "" } }).content.raw)).every((c) => c[1]);
     const count = h("span", { class: "muted small num" }, [...ed.text.trim()].length + " characters"), checks = h("div", {}, checkList(it, ed.text)), save = h("button", { class: "btn primary", disabled: !passes(ed.text) }, "Save");
-    return h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); const next = nextOpen(cs, it.n); act("revise", [cs.id, it.n, ed.text.trim()], () => { ui.edit = null; toast("Saved and accepted"); if (next) go(`review/${cs.id}/${next.n}`); }); } },
+    return h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); const next = nextOpen(cs, it.n); act("revise", [cs.id, it.n, ed.text.trim(), ed.rev], () => { ui.edit = null; toast("Saved and accepted"); if (next) go(`review/${cs.id}/${next.n}`); }); } },
       h("textarea", { class: "input", "aria-label": kind(it), rows: it.field === "title" ? 2 : 5, "data-k": "rewrite", value: ed.text, oninput: (e) => { ed.text = e.target.value; count.textContent = [...ed.text.trim()].length + " characters"; checks.replaceChildren(checkList(it, ed.text)); save.disabled = !passes(ed.text); },
         onkeydown: (e) => { if (e.key === "Escape") { ui.edit = null; render(); focus("edit"); } if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !save.disabled) e.target.form.requestSubmit(); } }),
       count, checks, h("div", { class: "row" }, save, btn("Cancel", () => { ui.edit = null; render(); focus("edit"); })));
@@ -527,7 +529,7 @@
   // ---------- site ----------
   const FIXES = { missing_alt: "alt_text", missing_meta: "meta._seo_description", duplicate_meta: "meta._seo_description", noindex_important: "meta._seo_noindex", title_too_long: "title", broken_internal_link: "content", h1_in_content: "content" };
   function site() {
-    const found = R.audit(S.posts, S.pages, S.media, S.redirects, S.year), g = R.graph(S.posts, S.pages), n = R.score(found, pages().length), cur = pageOf(+route[1]);
+    const found = R.audit(S.posts, S.pages, S.media, S.redirects, S.year, S.live), g = R.graph(S.posts, S.pages), n = R.score(found, pages().length), cur = pageOf(+route[1]);
     if (cur) return onePage(cur, found.filter((x) => x.target.id === cur.id), g);
     const kinds = [...new Set(found.map((f) => f.check))], q = ui.find.trim().toLowerCase();
     const list = pages().map((p) => ({ p, f: found.filter((x) => x.target.id === p.id && (!ui.check || x.check === ui.check)) })).filter((x) => (!ui.check || x.f.length) && (!q || (x.p.title.raw + " " + x.p.link).toLowerCase().indexOf(q) >= 0)).map((x) => Object.assign(x, { w: x.f.reduce((s, f) => s + { high: 9, medium: 2, low: 1 }[f.severity], 0) })).sort((a, b) => b.w - a.w || a.p.id - b.p.id);
