@@ -2,9 +2,9 @@
 
 serve     run the MCP server on stdio (configure with WP_URL, WP_USER, WP_APP_PASSWORD)
 demo      start the fixture site, run the MCP server as a real subprocess and replay a
-          recorded Claude session against it, then approve and apply as the editor
+          sample session against it, then approve and apply as the editor
 eval      score the audit and the guardrails
-rehearse  release the recorded edits on the demo site with a fault: none, outage, error, noindex, plugin or edited
+rehearse  release the sample edits on the demo site with a fault: none, outage, error, noindex, plugin or edited
 console   the review console for people: list, show, merge, approve, reject, apply, rollback, calls
 site      rebuild the live demo page
 """
@@ -77,7 +77,7 @@ class Client:
 
 
 def session(store_path=None, quiet=False):
-    """Replay the recorded Claude session (session.json) through the real server process."""
+    """Replay the sample agent session (session.json) through the real server process."""
     from .fixture import REDIRECTS, USERS, serve
     url, site, srv = serve()
     tmp = tempfile.mkdtemp(prefix="proofroom-")

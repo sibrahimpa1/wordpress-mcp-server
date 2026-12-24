@@ -39,7 +39,7 @@ from .wp import WP, WPError
 log = logging.getLogger("wpmcp")
 
 USERS = {"mara": {"name": "Mara Lind", "role": "Editor"}, "ivo": {"name": "Ivo Berg", "role": "Author"},
-         "claude-mcp": {"name": "Claude (MCP)", "role": "Agent"}, "nadia": {"name": "Nadia Sato", "role": "Admin"}}
+         "claude-mcp": {"name": "MCP agent", "role": "Agent"}, "nadia": {"name": "Nadia Sato", "role": "Admin"}}
 PERMISSIONS = {
     "changeset.apply": ["Editor", "Author"], "changeset.rollback": ["Editor"], "release.now": ["Editor"], "release.cancel": ["Editor", "Admin"], "audit.run": ["Editor", "Admin"],
     "review": ["Editor", "Author", "Admin"], "policy.edit": ["Editor", "Admin"],
@@ -47,7 +47,7 @@ PERMISSIONS = {
     "records.read": ["Editor", "Admin"], "read": ["Editor", "Author", "Agent", "Admin"],
 }
 DEFAULT_SETTINGS = {"write_window": [19, 23], "wave_size": 3, "verify": True, "max_attempts": 4, "notify_channel": "#web-content"}
-ENV = {"WordPress REST": ["WP_URL", "WP_USER", "WP_APP_PASSWORD"], "Slack": ["SLACK_WEBHOOK_URL"], "Claude (MCP client)": ["(connects over stdio)"]}
+ENV = {"WordPress REST": ["WP_URL", "WP_USER", "WP_APP_PASSWORD"], "Slack": ["SLACK_WEBHOOK_URL"], "MCP client": ["(connects over stdio)"]}
 
 
 def _int(lo, hi):
@@ -77,7 +77,7 @@ class Service:
         self.roles = Roles(self.users, PERMISSIONS)
         self.url, self.creds, self.cs, self.redirects = wp_url, creds, changes, redirects or {}
         self.adapters = {"WordPress REST": Mock("WordPress REST"), "Slack": SlackWebhook("Slack", ["SLACK_WEBHOOK_URL"]) if os.environ.get("SLACK_WEBHOOK_URL") else Mock("Slack"),
-                         "Claude (MCP client)": Mock("Claude (MCP client)")}
+                         "MCP client": Mock("MCP client")}
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
@@ -625,7 +625,7 @@ FAULT_PAGE = 103
 
 
 def rehearse(fault="none", reject=(), page=FAULT_PAGE):
-    """Release the recorded change set on the demo site with something going wrong. Returns (service,
+    """Release the sample change set on the demo site with something going wrong. Returns (service,
     changes, site); the release record has the story."""
     from .__main__ import session as run_session
     from .fixture import REDIRECTS, USERS as WPUSERS
@@ -658,7 +658,7 @@ def rehearse(fault="none", reject=(), page=FAULT_PAGE):
 
 
 def demo_run(session=None):
-    """After the recorded Claude session: the nightly audit, Mara's review (eight accepted, one
+    """After the sample session: the nightly audit, Mara's review (eight accepted, one
     rewritten, one rejected), approval at 14:10 with writes held for the 19:00 window, a WordPress
     503 on the first write that retries, an SEO plugin that trims one meta description so verify
     reverts that edit alone, the next night's audit showing what changed, and roles refused."""

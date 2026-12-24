@@ -4,6 +4,7 @@ RUN pip install --no-cache-dir "fastapi==0.129.2" "uvicorn==0.39.0" \
  && useradd --create-home --uid 10001 proofroom \
  && mkdir -p /app/var && chown proofroom /app/var
 COPY wpmcp ./wpmcp
+COPY web ./web
 ENV WPMCP_SERVICE=1 WPMCP_DB=/app/var/service.db WPMCP_STORE=/app/var/changes.json PYTHONUNBUFFERED=1
 USER proofroom
 VOLUME /app/var

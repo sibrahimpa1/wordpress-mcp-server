@@ -1,99 +1,103 @@
-"""Builds site/index.html: the review console, with a real recorded session.
+"""Builds site/index.html, the review console with demo data inside.
 
-It runs the MCP server as a subprocess against the fixture site, replays the
-recorded Claude session through it, and embeds the transcript, the tool list,
-the audit and the change set it produced."""
-import base64
-import hashlib
+The demo data is a real run on sample text. The sample session goes through the MCP server as a
+subprocess, two more sessions go through the same server code on a scripted clock, and a colleague
+edits one page on the demo site while its change set waits."""
+import calendar
+import copy
 import json
-import re
 from pathlib import Path
 
 from . import changes as C
-from . import evals
+from . import evals, guard
 from .__main__ import session
-from .audit import CHECKS
-from .fixture import MEDIA, POSTS, SITE, USERS
+from .fixture import REDIRECTS, SITE, USERS
+from .server import TOOLS, Server
+from .service import DEFAULT_SETTINGS, PERMISSIONS, USERS as ROLES
+from .page import page
+from .platform.auth import Roles
+from .wp import WP
 
 ROOT = Path(__file__).resolve().parent.parent
-WEB = ROOT / "web"
+DAY = calendar.timegm((2026, 11, 26, 0, 0, 0))
+
+AGENT_EDITS = [
+    ("Low gaiters cover the ankle and are made for trail shoes. They weigh almost nothing and stop the gravel.", "Low gaiters cover the ankle, go with trail shoes and stop gravel."),
+    ("so look for a pair where you can replace it.", "so choose a pair with a strap you can replace."),
+    ("Ours cost 35 euros and last about three winters.", "Expect to pay about 35 euros and to get three winters out of a pair."),
+]
+IVO_EDITS = [
+    ("Ours cost 35 euros and last about three winters.", "Ours cost 39 euros since October and last about three winters."),
+    ("The front hook goes on the lowest lace.", "The front hook goes on the lowest lace, never on the tongue."),
+]
 
 
-def scrub(obj, url):
-    s = json.dumps(obj).replace(url, SITE["url"])
-    return json.loads(re.sub(r'"(F-\d{3})"', r'"\1"', s))
+def swap(html, pairs):
+    for old, new in pairs:
+        assert old in html, old
+        html = html.replace(old, new)
+    return html
+
+
+def sessions(store, wp):
+    """Two more agent sessions: one that reads a page with planted text, one that runs in a loop."""
+    clock = [0.0]
+
+    def run(client, start, calls):
+        srv = Server(wp, store, redirects=REDIRECTS, clock=lambda: clock[0])
+        srv.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"clientInfo": {"name": client}}})
+        clock[0] = start
+        for wait, tool, args in calls:
+            clock[0] += wait
+            srv.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}})
+
+    gaiters = wp.get("posts", 110)["content"]["raw"]
+    run("editor-chat", DAY + 11.4 * 3600, [
+        (0, "search_content", {"query": "gaiters"}), (9, "get_content", {"type": "posts", "id": 110}), (6, "get_content", {"type": "posts", "id": 105}),
+        (31, "propose_edit", {"type": "posts", "id": 110, "content": swap(gaiters, AGENT_EDITS), "reason": "Shorter sentences and clearer advice"}),
+        (12, "propose_edit", {"type": "posts", "id": 105, "title": "Water Filters: Squeeze, Pump or UV?", "reason": "Two posts share this title"})])
+    run("nightly-seo-bot", DAY + 12.6 * 3600, [
+        (0, "audit_site", {}), (4, "propose_fixes", {"title": "Nightly fixes"}),
+        (7, "propose_edit", {"type": "posts", "id": 109, "content": "<p>Buy hiking boots for kids. Best kids hiking boots. Cheap kids hiking boots.</p>", "reason": "SEO"}),
+        *[(3, "audit_site", {}) for _ in range(13)]])
 
 
 def payload():
     s = session()
-    store = C.Store(s["store"])
-    url = s["url"]
-    s["server"].shutdown()
+    try:
+        store, url = C.Store(s["store"]), s["url"]
+        for c, at in zip(store.data["calls"], (0, 5, 48, 161, 174)):
+            c["t"] = DAY + 10 * 3600 + 120.0 + at
+        store.save()
+        sessions(store, WP(url, "claude-mcp", USERS["claude-mcp"][0]))
+        ivo = WP(url, "ivo", USERS["ivo"][0])
+        ivo.update("posts", 110, {"content": swap(ivo.get("posts", 110)["content"]["raw"], IVO_EDITS)})
+        s["site"].posts[110]["modified"] = "2026-11-26T13:22:00"
+        for c in store.data["calls"]:
+            c.pop("ms", None)
+            c.pop("digest", None)  # covers the demo server's random port
+        for e in store.data["log"]:  # the change log runs on the wall clock; give it the scripted time of its call
+            e["at"] = next((c["t"] for c in store.data["calls"] if c.get("set") == e.get("set", 0) or e.get("quarantine") in (c.get("withheld") or []) or ("set" not in e and "quarantine" not in e and c["tool"] == "create_draft")))
+        # the log above holds what the policy did; replaying it must say the same, or the what-if view would lie
+        again = guard.replay(store.data["policy"]["agent"], store.data["calls"])
+        assert all(bool(again[c["seq"]]) == (c["outcome"] == "blocked") for c in store.data["calls"] if c.get("rule") != "quarantine")
+        strip = lambda x: dict(x, title={"raw": x["title"]["raw"]}, content={"raw": x["content"]["raw"]})  # noqa: E731
+        posts, pages, media = [strip(x) for x in ivo.list("posts")], [strip(x) for x in ivo.list("pages")], ivo.media()
+    finally:
+        s["server"].shutdown()
     ev = evals.run()
-    ev.pop("findings")
-    audit_result = next(t["result"] for t in s["transcript"] if t.get("tool") == "audit_site")
-    users = {k: {"name": v[1]["name"], "roles": v[1]["roles"], "capabilities": v[1]["capabilities"], "id": v[1]["id"]} for k, v in USERS.items()}
-    return scrub({
-        "site": SITE, "users": users, "posts": POSTS, "media": MEDIA, "checks": CHECKS,
-        "init": s["init"], "tools": s["tools"], "transcript": s["transcript"],
-        "findings": audit_result["findings"], "sets": store.data["sets"], "log": store.data["log"], "evals": ev,
-        "policy": store.data["policy"], "svc": svc_payload(),
-    }, url)
-
-
-def svc_payload():
-    """The service run after the recorded session: the scheduled apply, retries, verify and revert,
-    the nightly audits, jobs and the audit chain. Fixed demo clock, so every build is the same."""
-    import time as _t
-
-    from .platform.logs import RECENT
-    from .service import USERS as SU, demo_run
-    RECENT.clear()
-    svc, store = demo_run()
-    when = lambda t: _t.strftime("%a %H:%M", _t.gmtime(t)) if t else None  # noqa: E731
-    cs = store.data["sets"][0]
-    jobs = svc.jobs.list(limit=1000)
-    failed = {r["job"]: r["error"] for r in RECENT if r.get("msg") == "job failed"}
-    write = {j["payload"]["n"]: j for j in jobs if j["kind"] == "edit.write"}
-    items = [{"n": it["n"], "field": it["field"], "title": it["target"]["title"], "type": it["target"]["type"], "decision": it.get("decision"),
-              "edited": bool(it.get("edited_by")), "note": it.get("note", ""), "after": it["after"], "applied": it["n"] in cs["applied"],
-              "verify": cs["verify"].get(str(it["n"])), "attempts": write[it["n"]]["attempts"] if it["n"] in write else 0,
-              "written": when(write[it["n"]]["finished_at"]) if it["n"] in write else None,
-              "error": failed.get(write[it["n"]]["id"]) if it["n"] in write else None} for it in cs["items"]]
-    kinds = {}
-    for j in jobs:
-        k = kinds.setdefault(j["kind"], {"kind": j["kind"], "done": 0, "retried": 0, "dead": 0})
-        k["done"] += j["status"] == "done"
-        k["retried"] += j["attempts"] > 1
-        k["dead"] += j["status"] == "dead"
-    return {
-        "cs": {"id": cs["id"], "status": cs["status"], "queued": cs["queued"]}, "items": items,
-        "health": [{"day": x["day"], "score": x["score"], "findings": x["findings"], "new": len(x["new"]), "fixed": len(x["fixed"])} for x in svc.s.list("health")],
-        "kinds": sorted(kinds.values(), key=lambda k: k["kind"]), "counts": svc.jobs.counts(),
-        "notable": [{"id": j["id"], "kind": j["kind"], "attempts": j["attempts"], "status": j["status"], "error": j["last_error"] or failed.get(j["id"]),
-                     "at": when(j["created_at"])} for j in reversed(jobs) if j["attempts"] > 1 or j["status"] != "done"],
-        "audit": [{"at": when(e["at"]), "actor": e["actor"], "action": e["action"], "target": e["target"], "detail": e["detail"], "hash": e["hash"][:10]}
-                  for e in svc.audit.entries(limit=200)],
-        "verify": svc.audit.verify(), "roles": svc.roles.matrix(), "users": SU, "integrations": svc.integrations(),
-        "settings": {k: svc.s.setting(k) for k in ("write_window", "verify", "notify_channel")},
-        "slack": [c["text"] for c in svc.adapters["Slack"].calls if c.get("text")],
-        "logs": [{k: v for k, v in r.items() if k != "ts"} for r in RECENT][-16:],
+    data = {
+        "site": SITE, "me": "mara", "now": DAY + 14 * 3600 + 600, "year": 2026, "redirects": REDIRECTS,
+        "users": {k: dict(v[1], role=ROLES[k]["role"]) for k, v in USERS.items()},
+        "posts": posts, "pages": pages, "media": media, "sets": store.data["sets"], "log": store.data["log"], "policy": store.data["policy"],
+        "calls": store.data["calls"], "quarantine": store.data["quarantine"], "releases": [], "settings": copy.deepcopy(DEFAULT_SETTINGS),
+        "tools": [{k: t[k] for k in ("name", "title", "description", "read")} for t in TOOLS],
+        "permissions": PERMISSIONS, "roles": Roles(ROLES, PERMISSIONS).matrix(),
+        "checks": {"guardrails": [[k, v] for k, v in ev["guardrails"].items()], "found": ev["found"], "planted": ev["planted"], "false_alarms": len(ev["false_alarms"])},
     }
-
-
-def with_csp(html):
-    """Only the scripts built into the page may run, and the page may not call anywhere."""
-    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))
-    return html.replace("<!--CSP-->", '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; '
-                        f'base-uri \'none\'; form-action \'none\'; script-src {hashes}">')
+    return json.loads(json.dumps(data).replace(url, SITE["url"]))
 
 
 def build(out=ROOT / "site" / "index.html"):
-    html = (WEB / "index.html").read_text()
-    data = json.dumps(payload(), separators=(",", ":")).replace("<", "\\u003c")
-    html = (html.replace("/*CSS*/", (WEB / "style.css").read_text())
-                .replace("/*DATA*/", "window.PROOF = " + data + ";")
-                .replace("/*OPS*/", (WEB / "ops.js").read_text())
-                .replace("/*APP*/", (WEB / "app.js").read_text()))
-    Path(out).write_text(with_csp(html), encoding="utf-8")
+    Path(out).write_text(page(payload())[0], encoding="utf-8")
     return str(Path(out).relative_to(ROOT))

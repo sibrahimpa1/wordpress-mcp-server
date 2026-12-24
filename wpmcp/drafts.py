@@ -1,12 +1,12 @@
-"""What Claude writes inside a change set (alt text, meta descriptions, titles)
-and the checks code runs on it. Offline, drafts come from recorded.json; with
+"""What the model writes inside a change set (alt text, meta descriptions, titles)
+and the checks code runs on it. Offline, drafts are sample text from sample_drafts.json; with
 WPMCP_LIVE=1 and ANTHROPIC_API_KEY they come from the API."""
 import json
 import os
 import re
 from pathlib import Path
 
-RECORDED = json.loads((Path(__file__).parent / "recorded.json").read_text())
+SAMPLE = json.loads((Path(__file__).parent / "sample_drafts.json").read_text())
 MODEL = "claude-opus-5-5"
 
 PROMPTS = {
@@ -31,7 +31,7 @@ def live(kind, ctx):
 def draft(kind, key, ctx):
     if os.environ.get("WPMCP_LIVE") == "1":
         return live(kind, ctx)
-    return RECORDED[f"{kind}:{key}"]
+    return SAMPLE[f"{kind}:{key}"]
 
 
 def check_alt(text):

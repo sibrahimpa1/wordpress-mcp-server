@@ -1,7 +1,7 @@
 """Change sets: proposed edits with before/after, approved by a person, applied
 with that person's own WordPress permissions, and reversible.
 
-Claude proposes through MCP and never applies. Its WordPress user is a
+The agent proposes through MCP and never applies. Its WordPress user is a
 Contributor, so even a bug here could not push edits to other people's posts:
 the approver's application password does the writing.
 """
@@ -9,6 +9,7 @@ import copy
 import json
 import os
 import re
+import time
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -108,7 +109,7 @@ class Store:
         raise Refused(f"no change set {cs_id}")
 
     def log(self, who, what, **kw):
-        self.data["log"].append({"seq": len(self.data["log"]) + 1, "who": who, "what": what, **kw})
+        self.data["log"].append({"seq": len(self.data["log"]) + 1, "at": int(time.time()), "who": who, "what": what, **kw})
 
 
 def _tx(fn):
@@ -148,7 +149,7 @@ def _kind(t):
 
 
 def fix_items(wp, findings, ids=None, policy=None, closed=None):
-    """Turn findings into proposed edits. Code fixes what code can; Claude drafts
+    """Turn findings into proposed edits. Code fixes what code can; the model drafts
     alt text, meta descriptions and titles, and code checks every draft."""
     items, skipped = [], []
     cache = {}
@@ -176,7 +177,7 @@ def fix_items(wp, findings, ids=None, policy=None, closed=None):
         content_items[key] = it
         items.append(it)
 
-    protected = {**{i: "protected page: the policy says Claude may not propose edits here" for i in (policy or {}).get("protected", [])}, **(closed or {})}
+    protected = {**{i: "protected page: the policy says the agent may not propose edits here" for i in (policy or {}).get("protected", [])}, **(closed or {})}
     published = None
     for f in findings:
         if ids and f["id"] not in ids:
@@ -213,7 +214,7 @@ def fix_items(wp, findings, ids=None, policy=None, closed=None):
             d = drafts.draft("alt", m["id"], {"caption": m.get("caption", ""), "post_title": t["title"]})
             why = drafts.check_alt(d)
             if why:
-                skipped.append({"finding": f["id"], "reason": f"Claude's alt text was rejected: {why}", "draft": d})
+                skipped.append({"finding": f["id"], "reason": f"The drafted alt text was rejected: {why}", "draft": d})
                 continue
             items.append({"target": {"type": "media", "id": m["id"], "title": m["file"], "on": t["id"], "author": p["author"]}, "field": "alt_text",
                           "before": m["alt_text"], "after": d, "source": "claude", "risk": "normal", "finding": f["id"],
@@ -222,7 +223,7 @@ def fix_items(wp, findings, ids=None, policy=None, closed=None):
             d = drafts.draft("meta", t["id"], {"title": t["title"]})
             why = drafts.check_meta(d, A.text_of(p["content"]["raw"]))
             if why:
-                skipped.append({"finding": f["id"], "reason": f"Claude's meta description was rejected: {why}", "draft": d})
+                skipped.append({"finding": f["id"], "reason": f"The drafted meta description was rejected: {why}", "draft": d})
                 continue
             items.append({"target": t, "field": "meta._seo_description", "before": p["meta"].get("_seo_description", ""), "after": d,
                           "source": "claude", "risk": "normal", "finding": f["id"], "reason": f["label"].lower(), "base_modified": base})
@@ -230,7 +231,7 @@ def fix_items(wp, findings, ids=None, policy=None, closed=None):
             d = drafts.draft("title", t["id"], {"title": t["title"]})
             why = drafts.check_title(d, t["title"])
             if why:
-                skipped.append({"finding": f["id"], "reason": f"Claude's title was rejected: {why}", "draft": d})
+                skipped.append({"finding": f["id"], "reason": f"The drafted title was rejected: {why}", "draft": d})
                 continue
             items.append({"target": t, "field": "title", "before": p["title"]["raw"], "after": d, "source": "claude", "risk": "normal",
                           "finding": f["id"], "reason": "keep the title under 60 characters so search results show all of it", "base_modified": base})
@@ -318,12 +319,12 @@ def propose(store, wp, findings, title, ids=None, who="claude-mcp", check=None, 
 
 
 def edit_proposal(store, wp, kind, pid, fields, reason, who="claude-mcp", check=None, exposed=()):
-    """A free-form edit Claude suggests (e.g. rewrite a paragraph). Still only a proposal."""
+    """A free-form edit the agent suggests (e.g. rewrite a paragraph). Still only a proposal."""
     bad = set(fields) - {"title", "content", "meta._seo_description"}
     if bad:
         raise Refused(f"these fields can't be changed through MCP: {', '.join(sorted(bad))}")
     if pid in store.refresh()["policy"].get("protected", []):
-        raise Refused("protected page: the policy says Claude may not propose edits here")
+        raise Refused("protected page: the policy says the agent may not propose edits here")
     p = wp.get(kind, pid)
     t = {"type": p["type"], "id": p["id"], "title": p["title"]["raw"], "link": p["link"], "author": p["author"]}
     cur = {"title": p["title"]["raw"], "content": p["content"]["raw"], "meta._seo_description": p["meta"].get("_seo_description", "")}
@@ -381,7 +382,7 @@ def _reviewable(cs, n, user):
 
 @_tx
 def decide_item(store, cs_id, n, user, decision, note=""):
-    """A reviewer accepts or rejects one edit. Rejected edits and their notes go back to Claude."""
+    """A reviewer accepts or rejects one edit. Rejected edits and their notes go back to the agent."""
     if decision not in ("accepted", "rejected", None):
         raise ValueError("decision must be accepted, rejected or empty")
     cs = store.get(cs_id)
@@ -406,7 +407,7 @@ def _article(wp, it):
 
 
 def revise_item(store, wp, cs_id, n, user, value):
-    """A reviewer rewrites Claude's draft. The same checks run on the reviewer's text."""
+    """A reviewer rewrites a draft. The same checks run on the reviewer's text."""
     it = _reviewable(store.get(cs_id), n, user)
     if it["field"] not in CHECKERS:
         raise Refused("only alt text, titles and meta descriptions can be rewritten here; edit content in WordPress")

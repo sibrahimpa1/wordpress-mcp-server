@@ -19,11 +19,12 @@ from contextlib import asynccontextmanager
 
 try:
     from fastapi import Body, Depends, FastAPI, Header, HTTPException
-    from fastapi.responses import JSONResponse
+    from fastapi.responses import HTMLResponse, JSONResponse
 except ImportError:  # pragma: no cover
     FastAPI = None
 
 from . import changes as C
+from .page import page
 from .platform.auth import Forbidden
 from .platform.jobs import Permanent
 from .service import Service, Worker
@@ -133,6 +134,12 @@ def make_app(svc, tokens, worker=None):
         return check
 
     reader, records = Depends(may("read")), Depends(may("records.read"))
+
+    html, page_policy = page()
+
+    @app.get("/")
+    def console():
+        return HTMLResponse(html, headers={"Content-Security-Policy": page_policy + "; frame-ancestors 'none'"})
 
     @app.get("/api/changesets")
     def changesets(user: str = reader):

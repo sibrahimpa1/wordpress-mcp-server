@@ -313,6 +313,17 @@
     },
   };
 
-  const R = { blocks, sentences, words, lcs, rewrite, merge, conflicts, resolve, audit, score, textOf, wordCount, links, images, pathOf, hostOf, localPath, withEdits, graph, measure, key, impact, plan, gate, simulate, facts, decide, replay, secondPerson, DRAFT };
+  // ---------- changes.py ----------
+  const accepted = (cs) => cs.items.filter((it) => it.decision !== "rejected");
+  function itemBlock(user, cs, it) {
+    if (user.login === cs.created_by) return "the account that proposed a change can't review it";
+    const c = user.capabilities || {}, t = it.target, editor = (user.roles || []).some((r) => r === "editor" || r === "administrator");
+    if (it.risk === "high" && !editor) return `item ${it.n} changes search visibility; only an editor can approve it`;
+    if (t.type === "page" && !c.edit_others_pages) return `item ${it.n} edits a page; you can't edit pages`;
+    if ((t.type === "post" || t.type === "media") && !c.edit_others_posts && t.author !== user.id) return `item ${it.n} edits someone else's post`;
+    return null;
+  }
+
+  const R = { accepted, itemBlock, blocks, sentences, words, lcs, rewrite, merge, conflicts, resolve, audit, score, textOf, wordCount, links, images, pathOf, hostOf, localPath, withEdits, graph, measure, key, impact, plan, gate, simulate, facts, decide, replay, secondPerson, DRAFT };
   if (typeof module !== "undefined" && module.exports) module.exports = R; else root.Rules = R;
 })(this);

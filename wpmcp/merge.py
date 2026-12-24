@@ -1,4 +1,4 @@
-"""Three-way merge of page content: the text Claude worked from (base), the text the reviewer
+"""Three-way merge of page content: the text the agent worked from (base), the text the reviewer
 approved (proposed) and the text on the site now (live).
 
 Blocks are compared first, then sentences inside a block both sides changed. Two changes merge on
