@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - Windows: one process at a time
 
 from . import audit as A
 from . import drafts
-from . import guard
+from . import guard, house
 from . import merge as M
 from .wp import WPError
 
@@ -60,6 +60,7 @@ class Store:
         self.data = json.loads(self.path.read_text(encoding="utf-8")) if self._sig else {"sets": [], "log": []}
         self.data.setdefault("policy", {"protected": [203], "max_items": MAX_ITEMS})
         self.data["policy"].setdefault("agent", copy.deepcopy(guard.DEFAULT))
+        self.data["policy"].setdefault("house", [])
         self.data.setdefault("calls", [])
         self.data.setdefault("quarantine", [])
 
@@ -355,6 +356,9 @@ def _add_set(store, title, who, items, skipped, check=None, exposed=()):
             if any(guard.WITHHELD in str(it["after"]) for it in items):
                 raise Blocked("quarantine", "the new text still has a withheld passage in it", facts)
             check(facts)
+            stop = next((r for r in (house.broken(store.data["policy"]["house"], it) for it in items) if r), None)
+            if stop:
+                raise Blocked("house", "house rule " + house.say(stop), facts)
         twin = _open_twin(store, items)
         if twin:
             raise Refused(f"{twin} already proposes these edits and is still open")
@@ -372,6 +376,15 @@ def _add_set(store, title, who, items, skipped, check=None, exposed=()):
 
 def propose(store, wp, findings, title, ids=None, who="site-agent", check=None, exposed=(), gone=()):
     items, skipped = fix_items(wp, findings, ids, store.refresh()["policy"], quarantined(store) if check else None, gone)
+    if check:
+        kept = []
+        for it in items:
+            stop = house.broken(store.data["policy"]["house"], it)
+            if stop:
+                skipped += [{"finding": f, "reason": "house rule " + house.say(stop)} for f in str(it["finding"]).split(", ")]
+            else:
+                kept.append(it)
+        items = kept
     if not items:
         raise Refused("nothing to propose: " + "; ".join(s["reason"] for s in skipped) if skipped else "no fixable findings")
     limit = min(MAX_ITEMS, store.data["policy"].get("max_items", MAX_ITEMS))
@@ -882,3 +895,47 @@ def set_policy(store, user, protected=None, max_items=None, agent=None):
     store.log(user["login"], "policy", protected=pol["protected"], max_items=pol["max_items"], agent=agent is not None)
     store.save()
     return pol
+
+
+@_tx
+def add_rule(store, user, rule, page_title=""):
+    """A house rule, usually written while turning an edit down. It binds the agent, not people."""
+    if not ({"editor", "administrator"} & set(user["roles"])):
+        raise Refused("only an editor can write house rules")
+    why = house.invalid(rule)
+    if why:
+        raise Refused(why)
+    rules, lock, src = store.data["policy"]["house"], rule["kind"] == "lock", rule.get("from")
+    new = {"kind": rule["kind"], "value": None if lock else " ".join(rule["value"].split()), "field": rule["field"] if lock else None,
+           "page": rule.get("page"), "page_title": page_title if rule.get("page") is not None else None}
+    same = lambda r: (r["kind"], r["field"], r["page"], r["value"] and house.plain(r["value"]))  # noqa: E731
+    twin = next((r for r in rules if same(r) == same(new)), None)
+    if twin:
+        raise Refused(f"{twin['id']} already says this")
+    if len(rules) >= house.MAX_RULES:
+        raise Refused(f"{house.MAX_RULES} house rules is the most; remove one first")
+    if src is not None:
+        if not isinstance(src, dict):
+            raise Refused("from must name a change set and an edit")
+        src = {"set": store.get(src.get("set"))["id"], "n": _item(store.get(src.get("set")), src.get("n"))["n"]}
+    pol = store.data["policy"]
+    pol["house_n"] = pol.get("house_n", 0) + 1  # an id is never used twice
+    new = {"id": f"R-{pol['house_n']}", **new, "why": str(rule.get("why") or "").strip()[:300], "by": user["login"], "from": src}
+    rules.append(new)
+    store.log(user["login"], "added house rule", rule=new["id"])
+    store.save()
+    return new
+
+
+@_tx
+def drop_rule(store, user, rid):
+    if not ({"editor", "administrator"} & set(user["roles"])):
+        raise Refused("only an editor can remove house rules")
+    rules = store.data["policy"]["house"]
+    old = next((r for r in rules if r["id"] == rid), None)
+    if old is None:
+        raise Refused(f"no house rule {rid}")
+    rules.remove(old)
+    store.log(user["login"], "removed house rule", rule=rid)
+    store.save()
+    return old

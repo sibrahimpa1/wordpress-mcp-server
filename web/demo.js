@@ -173,6 +173,22 @@ const Desk = (function () {
       done.forEach((i) => write(i, i.before));
       cs.status = "rolled_back"; log("rolled back", { set: id });
     },
+    rule(r) {
+      need("policy.edit");
+      if (!editor()) no("only an editor can write house rules");
+      const lock = r.kind === "lock", list = S.policy.house, value = lock ? null : (r.value || "").trim().replace(/\s+/g, " ");
+      if (lock ? r.page == null || !r.field : !/[\p{L}\p{N}]/u.test(value) || value.length > 200) no(lock ? "choose the page and the field to leave alone" : "write the words the rule is about, 200 characters at most");
+      const page = r.page == null ? null : r.page, twin = list.find((x) => x.kind === r.kind && x.page === page && (lock ? x.field === r.field : R.plain(x.value) === R.plain(value)));
+      if (twin) no(twin.id + " already says this");
+      S.policy.house_n = (S.policy.house_n || 0) + 1;
+      const out = { id: "R-" + S.policy.house_n, kind: r.kind, value, field: lock ? r.field : null, page, page_title: page == null ? null : record(page).title.raw, why: (r.why || "").trim().slice(0, 300), by: S.me, from: r.from || null };
+      list.push(out); log("added house rule", { rule: out.id });
+      return out;
+    },
+    unrule(id) {
+      need("policy.edit");
+      S.policy.house = S.policy.house.filter((x) => x.id !== id); log("removed house rule", { rule: id });
+    },
     policy(p) {
       need("policy.edit");
       if (p.agent) S.policy.agent = JSON.parse(JSON.stringify(p.agent));

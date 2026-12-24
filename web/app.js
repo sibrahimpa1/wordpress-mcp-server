@@ -379,6 +379,8 @@
     const by = [it.edited_by ? "Edited by " + person(it.edited_by) : null, it.merge && !it.already ? "Merged with the live page" : null].filter(Boolean);
     if (by.length) kids.push(h("p", { class: "muted small" }, by.join(". ")));
     if (it.note && it.note !== "The live page already says this" && it.decision !== "rejected") kids.push(h("p", { class: "said" }, it.note));
+    const clash = open_(cs) && it.decision !== "rejected" && cs.created_by !== "proofroom" ? R.broken(S.policy.house || [], it) : null;
+    if (clash) kids.push(h("p", { class: "lock" }, icon("shield"), h("span", {}, "House rule " + R.say(clash))));
     if (it.conflict && open_(cs)) kids.push(settle(cs, it, why));
     else if (ed) kids.push(rewriter(cs, it, ed));
     else if (open_(cs)) {
@@ -391,6 +393,12 @@
         if (canRewrite(it)) kids.push(btn([icon("pen"), "Rewrite", kbd("E")], () => { ui.edit = { key: it.key, text: it.after, rev: it.rev || 0 }; render(); focus("rewrite"); }, { "data-k": "edit" }));
         if (it.decision === "rejected") kids.push(h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act("decide", [cs.id, it.n, "rejected", e.target.elements[0].value.trim()], () => toast("Note saved")); } },
           h("input", { class: "input fill", "aria-label": "Reason for the agent", placeholder: "Reason for the agent", value: it.note || "", maxlength: 1000, "data-k": "why" }), h("button", { class: "btn", style: "flex:none" }, "Save")));
+        if (it.decision === "rejected" && can("policy.edit") && editorish() && cs.created_by !== "proofroom") {
+          const mine = (S.policy.house || []).find((r) => r.from && r.from.set === cs.id && r.from.n === it.n && R.breaks(r, it));
+          if (ui.rule && ui.rule.key === it.key) kids.push(ruleForm(ui.rule, { cs, it }));
+          else if (mine) kids.push(h("a", { class: "small", href: "#agent/rules" }, `${mine.id} stops this from now on`));
+          else kids.push(btn([icon("shield"), "Don't propose this again"], () => { const o = R.offers(it), k = o.phrase.length ? "phrase" : "lock"; ui.rule = { key: it.key, kind: k, value: k === "phrase" ? o.phrase[0] : "", page: k === "lock" ? pid(it) : null, field: k === "lock" ? it.field : null }; render(); focus("rule-kind"); inView(); }, { "data-k": "rule" }));
+        }
       }
     } else if (it.note && it.decision === "rejected") kids.push(h("p", { class: "said" }, it.note));
     return h("li", { class: "edit on", "data-n": it.n }, h("div", { class: "top" }, top), kids.length ? h("div", { class: "in-body" }, kids) : null);
@@ -554,9 +562,9 @@
   const denied = (place_) => shell(place_, head(cap(place_)), h("section", { class: "card" }, empty("Open to editors and admins", "lock")));
   function agent() {
     if (!can("records.read")) return denied("agent");
-    const open = S.quarantine.filter(openHeld).length, sub = ["limits", "planted"].indexOf(route[1]) >= 0 ? route[1] : "calls";
-    const nav = seg("Agent", [["agent", "Calls"], ["agent/limits", "Limits"], ["agent/planted", "Planted text", open]], sub === "calls" ? "agent" : "agent/" + sub);
-    return shell("agent", { limits, planted, calls }[sub](nav));
+    const open = S.quarantine.filter(openHeld).length, sub = ["limits", "rules", "planted"].indexOf(route[1]) >= 0 ? route[1] : "calls";
+    const nav = seg("Agent", [["agent", "Calls"], ["agent/limits", "Limits"], ["agent/rules", "House rules"], ["agent/planted", "Planted text", open]], sub === "calls" ? "agent" : "agent/" + sub);
+    return shell("agent", { limits, rules, planted, calls }[sub](nav));
   }
   const OUT = { ok: "Done", refused: "Refused", blocked: "Blocked", error: "Failed", started: "Running" }, OTONE = { ok: "good", refused: "warn", blocked: "bad", error: "bad" };
   const TICON = (n) => /^propose|^create/.test(n) ? "pen" : n === "audit_site" ? "chart" : n === "search_content" ? "search" : n === "get_content" ? "book" : "list";
@@ -578,7 +586,7 @@
         r ? h("div", { class: "well", role: "status" }, h("dl", { class: "facts" }, [["Then", r.then], ["Now", r.now]].map(([l, x]) => [h("dt", {}, l), h("dd", {}, OUT[x.outcome] + (x.result || x.why ? ": " + (x.result || x.why) : ""))])), h("p", { style: "margin-top:10px" }, badge(r.same ? "Same answer" : "Different answer", r.same ? "good" : "warn"))) : null))];
   }
   function limits(nav) {
-    const saved = S.policy.agent, a = ui.limits || saved, edit = can("policy.edit"), log = S.calls.filter((c) => c.rule !== "quarantine");
+    const saved = S.policy.agent, a = ui.limits || saved, edit = can("policy.edit"), log = S.calls.filter((c) => c.rule !== "quarantine" && c.rule !== "house");
     const change = (fn) => { const n = JSON.parse(JSON.stringify(a)); fn(n); ui.limits = JSON.stringify(n) === JSON.stringify(saved) ? null : n; render(); };
     const was = R.replay(saved, log), now = R.replay(a, log), diff = log.filter((c) => !!was[c.seq] !== !!now[c.seq]);
     const num = (label, get, set, min, max, unit) => h("label", { class: "field" }, h("span", {}, label), h("span", { class: "in" }, h("input", { class: "input", type: "number", min, max, value: get(a), disabled: !edit, "data-k": "n-" + label, oninput: (e) => { const v = +e.target.value; if (Number.isInteger(v) && v >= min && v <= max) change((n) => set(n, v)); }, onchange: (e) => { const v = Math.round(+e.target.value); if (v >= min && v <= max) change((n) => set(n, v)); else { toast(`${label}: ${min} to ${max}`, null, true); render(); } } }), unit || null));
@@ -601,6 +609,48 @@
             h("p", { class: "legend", style: "margin-top:16px" }, h("i", { class: "c" }), "Allowed", h("i", { class: "c stop" }), "Blocked", h("i", { class: "c new" }), "Changes"),
             diff.length ? h("ul", { class: "stack", style: "margin-top:14px;gap:8px" }, diff.slice(0, 6).map((c) => h("li", { class: "small" }, h("b", {}, c.tool), " " + (now[c.seq] ? now[c.seq].why : "would be allowed")))) : null)))];
   }
+  /* ---- house rules ---- */
+  const RKIND = { phrase: "Never write", keep: "Always keep", lock: "Leave alone" }, ROF = { title: "title", content: "text", "meta._seo_description": "meta description", "meta._seo_noindex": "search visibility", alt_text: "image descriptions" };
+  const agentEdits = () => S.sets.filter((s) => s.created_by !== "proofroom").reduce((l, cs) => l.concat(cs.items.map((it) => ({ cs, it }))), []);
+  const usable = (r) => r.kind === "lock" ? !!(r.page && r.field) : /[\p{L}\p{N}]/u.test(r.value || "");
+  const hits = (r) => usable(r) ? agentEdits().filter((x) => R.breaks(r, x.it)) : [];
+  const saveRule = (r, done) => act("rule", [r], (out) => { ui.rule = null; if (done) done(out); toast(`${out.id} saved`, () => act("unrule", [out.id])); });
+  /* the same small form, on a rejected edit (src) and on the House rules tab */
+  function ruleForm(r, src) {
+    const effect = h("p", { class: "small", role: "status" }), save = h("button", { class: "btn primary" }, "Save rule"), offer = src ? R.offers(src.it) : { phrase: [], keep: [] };
+    const show = () => {
+      const l = hits(r), here = src && usable(r) && R.breaks(r, src.it), n = l.filter((x) => !src || x.it !== src.it).length;
+      save.disabled = !usable(r);
+      effect.className = "small" + (src && usable(r) && !here ? " warn-text" : " muted");
+      effect.textContent = !usable(r) ? "" : src ? (here ? "Stops this edit" + (n ? ` and ${plural(n, "other")}` : "") : "Would not stop this edit") : l.length ? `Would have stopped ${plural(l.length, "past edit")}` : "Would not have stopped any past edit";
+    };
+    const set = (k, v) => { r[k] = v; ui.rule = r; render(); focus("rule-" + k); inView(); };
+    const kinds = Object.keys(RKIND).filter((k) => !src || k !== "keep" || typeof src.it.before === "string" && src.it.before).filter((k) => !src || k === "lock" || typeof src.it.after === "string");
+    const words = r.kind === "lock" ? (src ? h("p", {}, cap(`${ROF[r.field]} of ${(pageOf(r.page) || { title: { raw: "this page" } }).title.raw}`)) : h("select", { class: "input", "aria-label": "Field", "data-k": "rule-field", onchange: (e) => set("field", e.target.value) }, Object.keys(ROF).map((f) => h("option", { value: f, selected: r.field === f }, cap(ROF[f])))))
+      : h("div", { class: "stack", style: "gap:8px" }, h("input", { class: "input", "aria-label": "Words", placeholder: r.kind === "phrase" ? "Words to avoid" : "Words to keep", maxlength: 200, value: r.value || "", "data-k": "rule-value", oninput: (e) => { r.value = e.target.value; ui.rule = r; show(); } }),
+        offer[r.kind].length ? h("div", { class: "row", style: "gap:6px" }, offer[r.kind].filter((v) => v !== r.value).map((v) => h("button", { type: "button", class: "btn sm offer", title: v, onclick: () => set("value", v) }, h("span", { class: "cut" }, v)))) : null);
+    const f = h("form", { class: "stack rule-form", onsubmit: (e) => { e.preventDefault(); saveRule(Object.assign({}, r, src ? { why: src.it.note || "", from: { set: src.cs.id, n: src.it.n } } : {})); } },
+      h("select", { class: "input", "aria-label": "Rule", "data-k": "rule-kind", onchange: (e) => { const k = e.target.value; r.value = src && k !== "lock" ? offer[k][0] || "" : ""; r.field = k === "lock" ? (src ? src.it.field : "title") : null; if (k === "lock" && !r.page) r.page = src ? pid(src.it) : pages()[0].id; set("kind", k); } }, kinds.map((k) => h("option", { value: k, selected: k === r.kind }, RKIND[k]))),
+      words,
+      src ? (r.kind === "lock" ? null : h("label", { class: "field" }, h("span", {}, "Only on this page"), h("input", { type: "checkbox", class: "sw", role: "switch", checked: !!r.page, "data-k": "rule-page", onchange: (e) => set("page", e.target.checked ? pid(src.it) : null) })))
+        : h("select", { class: "input", "aria-label": "Page", "data-k": "rule-page", onchange: (e) => set("page", +e.target.value || null) }, r.kind === "lock" ? null : h("option", { value: "" }, "Every page"), pages().map((p) => h("option", { value: p.id, selected: p.id === r.page }, p.title.raw))),
+      src ? null : h("input", { class: "input", "aria-label": "Reason for the agent", placeholder: "Reason for the agent", maxlength: 300, value: r.why || "", "data-k": "rule-why", oninput: (e) => { r.why = e.target.value; ui.rule = r; } }),
+      effect, h("div", { class: "row" }, save, src ? btn("Cancel", () => { ui.rule = null; render(); focus("rule"); }) : null));
+    show();
+    return f;
+  }
+  function rules(nav) {
+    const l = (S.policy.house || []).slice().reverse(), ok = can("policy.edit") && editorish();
+    const stops = (r) => S.calls.filter((c) => c.rule === "house" && (c.why || "").indexOf(`house rule ${r.id}:`) === 0).length + S.sets.reduce((n, s) => n + (s.skipped || []).filter((x) => x.reason.indexOf(`house rule ${r.id}:`) === 0).length, 0);
+    const draft = ui.rule && !ui.rule.key ? ui.rule : { kind: "phrase", value: "", page: null };
+    const list = l.length ? h("div", { class: "grid" }, l.map((r) => { const n = stops(r); return h("article", { class: "card rule" }, h("div", { class: "row" }, badge(RKIND[r.kind], "accent", r.kind === "phrase" ? "x" : r.kind === "keep" ? "check" : "lock"), badge(r.page ? r.page_title : "Every page"), h("span", { class: "muted small end" }, r.id)),
+      h("p", { class: "rule-text" }, r.kind === "lock" ? cap(ROF[r.field]) : `\u201c${r.value}\u201d`), r.why ? h("p", { class: "muted" }, r.why) : null,
+      h("div", { class: "row small" }, h("span", { class: "muted" }, person(r.by)), r.from ? h("a", { href: `#review/${r.from.set}/${r.from.n}` }, `${r.from.set}, edit ${r.from.n}`) : null, h("span", {}, n ? `Stopped ${plural(n, "edit")}` : "Nothing stopped yet"), ok ? btn([icon("trash"), "Remove"], () => act("unrule", [r.id], () => toast(r.id + " removed", () => act("rule", [r]))), { class: "btn sm end", "aria-label": "Remove " + r.id }) : null)); }))
+      : h("section", { class: "card" }, empty("No house rules yet", "lock"));
+    return [head("Agent", null, nav), h("div", { class: "split" }, list, ok ? h("aside", { class: "sticky" }, card("pen", "New rule", null, ruleForm(draft))) : null)];
+  }
+  const inView = () => { const f = document.querySelector(".edit .rule-form"); if (f) f.scrollIntoView({ block: "nearest" }); };
+  const editorish = () => (me().roles || []).some((r) => r === "editor" || r === "administrator");
   function planted(nav) {
     const l = S.quarantine.slice().reverse(), ok = can("policy.edit") && (me().roles || []).some((r) => r === "editor" || r === "administrator"), gone = (q) => q.status === "removing" && (setOf(q.set) || {}).status === "applied";
     const st = (q) => openHeld(q) ? badge("Closed to the agent", "bad", "lock") : q.status === "released" ? badge("Allowed", "good", "check") : gone(q) || q.status === "removed" ? badge("Removed", "good", "check") : badge("Removal in review", "warn", "clock");

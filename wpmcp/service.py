@@ -533,6 +533,24 @@ class Service:
         self.audit.record(user, "policy.changed", "policy", {k: v for k, v in kw.items() if v is not None}, self._role(user))
         return out
 
+    def add_rule(self, user, rule):
+        self._require(user, "policy.edit")
+        title, page = "", rule.get("page") if isinstance(rule, dict) else None
+        if page is not None:
+            wp = self.wp(user)
+            title = next((x["title"]["raw"] for x in wp.list("posts") + wp.list("pages") if x["id"] == page), None)
+            if title is None:
+                raise C.Refused("that page is not published")
+        out = C.add_rule(self.cs, self.person(user), rule, title)
+        self.audit.record(user, "house_rule.added", f"rule:{out['id']}", {k: out[k] for k in ("kind", "value", "field", "page")}, self._role(user))
+        return out
+
+    def drop_rule(self, user, rid):
+        self._require(user, "policy.edit")
+        out = C.drop_rule(self.cs, self.person(user), rid)
+        self.audit.record(user, "house_rule.removed", f"rule:{rid}", None, self._role(user))
+        return out
+
     def quarantine(self, user, qid, what):
         self._require(user, "policy.edit")
         out = C.release_text(self.cs, qid, self.person(user)) if what == "release" else C.remove_text(self.cs, self.wp(user), qid, self.person(user))

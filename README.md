@@ -17,11 +17,13 @@ The demo site, its people, the agent session and the drafts are sample data writ
 - **Release in waves.** Several change sets can go out together. Image descriptions go first and search visibility last, and a page always goes before the pages that will link to it. After each wave the public pages are fetched and compared with before. If one starts to show an error, loses text or drops out of search, the whole release is put back.
 - **See the effect first.** Site health, internal links, clicks from the menu and pages in search, before anything is written. A rehearsal shows what happens if WordPress is down, a plugin changes a value, or a colleague edits a page.
 - **Limit the agent.** Calls an hour per tool, pages per change set and per day, how much of a page one edit may change, which fields, which pages. Try new limits on past calls before saving them. Large or risky change sets need two people.
+- **Say no once.** Turn an edit down and make it a house rule: never write these words, always keep them, or leave this field of this page alone. The form suggests words from the edit and says what the rule would have stopped. From then on the server refuses such a proposal and gives the agent your reason. The rules are also in the guidelines the agent can read.
 - **Catch planted instructions.** Text on a page that gives orders to an assistant is cut out of what the agent receives, the page is closed to the agent until an editor clears it, and change sets from that session need two approvals.
 
 | | |
 |---|---|
 | ![A conflict between the live page and the proposal](docs/screenshots/conflict.png) | ![A rehearsed release that stops and puts everything back](docs/screenshots/release.png) |
+| ![A rejected edit turned into a house rule](docs/screenshots/rule.png) | ![House rules and what they stopped](docs/screenshots/rules.png) |
 | ![New limits tried on past calls](docs/screenshots/limits.png) | ![A page with its problems](docs/screenshots/site.png) |
 
 ## Run it
@@ -82,7 +84,7 @@ With `WPMCP_MODE=read` only the read tools are listed.
 | `POST /api/changesets/{id}/items/{n}` | Decide, rewrite or settle a conflict |
 | `POST /api/changesets/{id}/merge`, `approve`, `reject`, `reopen`, `follow_up` | Review |
 | `POST /api/releases/preview`, `/api/releases`, `/api/releases/{id}/cancel` | Waves and site impact; release one or more change sets |
-| `PUT /api/policy`, `POST /api/quarantine/{id}/release` or `remove`, `POST /api/calls/{seq}/replay` | The agent |
+| `PUT /api/policy`, `POST /api/rules`, `DELETE /api/rules/{id}`, `POST /api/quarantine/{id}/release` or `remove`, `POST /api/calls/{seq}/replay` | The agent |
 | `POST /api/changesets/{id}/rollback` | Queue a rollback |
 | `POST /api/audit/run`, `GET /api/health-history` | The site audit and its history |
 | `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs` | Records, for editors and admins |
@@ -97,12 +99,14 @@ With `WPMCP_MODE=read` only the read tools are listed.
 - **Jobs that can die halfway.** One job per edit, with a lease and a key, so a crash or a second click writes nothing twice. A rollback leaves text that a person has edited since.
 - **One set of rules, two languages.** `web/rules.js` repeats the Python rules so the console can preview without a round trip. `tests/test_parity.py` gives both the same input and expects the same answer.
 
-Where things are: `wpmcp/server.py` (MCP), `wp.py` (REST client), `audit.py`, `changes.py` (change sets and approval), `merge.py`, `guard.py` (limits, call log, planted text), `impact.py`, `release.py`, `service.py` and `platform/` (jobs, roles, audit log), `api.py`, `web/` (console), `fixture.py` (the demo site, a small copy of the WordPress REST API).
+Where things are: `wpmcp/server.py` (MCP), `wp.py` (REST client), `audit.py`, `changes.py` (change sets and approval), `merge.py`, `guard.py` (limits, call log, planted text), `house.py` (house rules), `impact.py`, `release.py`, `service.py` and `platform/` (jobs, roles, audit log), `api.py`, `web/` (console), `fixture.py` (the demo site, a small copy of the WordPress REST API).
 
 ## Limits
 
 - Tested against the demo site's copy of the WordPress REST API, not against a live WordPress. Meta fields need `register_post_meta` as described above, and page builders that keep content outside `post_content` are not covered.
 - Planted text is found by patterns. New wording can get through, which is why approval does not depend on it.
+- House rules match words, not meaning. "Cheap" does not stop "low-cost". They bind the agent; people can still write what they like.
+- A link counts as broken when the site answers 404 or 410. At most 200 linked addresses outside posts and pages are checked per audit.
 - The page check reads HTML. It does not notice a broken layout.
 - Change sets live in one JSON file with a lock, and jobs in SQLite: one service on one machine.
 - The console shows a placeholder for images; the pictures in the demo are drawings.

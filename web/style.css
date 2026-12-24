@@ -141,6 +141,9 @@ ins, del { text-decoration: none; } ins.m, del.m { border-radius: 5px; padding: 
 .addr { display: grid; gap: 4px; font: 12px/1.6 var(--code); overflow-wrap: anywhere; } .addr > * { justify-self: start; cursor: default !important; }
 .checks { display: grid; gap: 6px; font-size: 13px; } .checks li { display: flex; gap: 8px; align-items: center; } .checks .ok svg { color: var(--good); } .checks .no svg { color: var(--bad); } .checks svg.i { width: 16px; height: 16px; }
 .settle { display: grid; gap: 14px; } .settle legend { font-weight: 600; margin-bottom: 8px; } .opt { display: flex; gap: 10px; padding: 10px 12px; border: 1px solid var(--line2); border-radius: 12px; cursor: pointer; background: #fff; } .opt + .opt { margin-top: 8px; } .opt:has(:checked) { border-color: var(--a1); box-shadow: 0 0 0 1px var(--a1); } .opt span span { display: block; color: var(--muted); font-size: 13px; } .settle textarea { margin-top: 8px; }
+.rule-form, .rule-form .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; } .rule-form > * { margin: 0; } .warn-text { color: var(--warn); } .edit .rule-form { background: var(--accent-soft, #fdeef1); border-radius: 14px; padding: 14px; }
+.btn.offer { flex: 0 1 auto; min-width: 0; max-width: 100%; font-weight: 500; }
+.rule { display: grid; gap: 10px; } .rule-text { font-size: 18px; font-weight: 600; overflow-wrap: anywhere; } .rule .row { flex-wrap: wrap; }
 .lock { display: flex; gap: 8px; color: var(--warn); background: var(--warn-soft); border-radius: 12px; padding: 10px 12px; } .lock svg.i { width: 16px; height: 16px; margin-top: 2px; }
 .said { background: var(--well); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
 

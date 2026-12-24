@@ -187,6 +187,15 @@ def make_app(svc, tokens, worker=None):
     def policy(body: dict = Body(...), user: str = reader):
         return guard(lambda: svc.set_policy(user, **{k: body.get(k) for k in ("protected", "max_items", "agent")}))
 
+    @app.post("/api/rules")
+    def add_rule(body: dict = Body(...), user: str = reader):
+        """{"kind": "phrase" | "keep", "value": "...", "page": id or null} or {"kind": "lock", "page": id, "field": "title"}, with "why" and "from"."""
+        return guard(svc.add_rule, user, body)
+
+    @app.delete("/api/rules/{rid}")
+    def drop_rule(rid: str, user: str = reader):
+        return guard(svc.drop_rule, user, rid)
+
     @app.post("/api/quarantine/{qid}/{what}")
     def quarantine(qid: str, what: str, user: str = reader):
         if what not in ("release", "remove"):

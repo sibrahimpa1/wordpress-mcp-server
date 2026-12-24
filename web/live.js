@@ -23,6 +23,7 @@ const Desk = (function () {
     followUp: async (id) => (await call("POST", cs(id) + "/follow_up", {})).id,
     release: async (sets, now) => (await call("POST", "/releases", { sets, now })).release,
     cancel: (id) => call("POST", `/releases/${id}/cancel`, {}), rollback: (id) => call("POST", cs(id) + "/rollback", {}),
+    rule: (r) => call("POST", "/rules", r), unrule: (id) => call("DELETE", "/rules/" + encodeURIComponent(id)),
     policy: (p) => call("PUT", "/policy", p), setting: (k, value) => call("PUT", "/settings/" + k, { value }),
     quarantine: async (id, what) => { const r = await call("POST", `/quarantine/${id}/${what}`, {}); return what === "remove" ? r.id : null; },
     replay: (seq) => call("POST", `/calls/${seq}/replay`, {}), job: (id, what) => call("POST", `/errors/${id}/${what}`, {}),

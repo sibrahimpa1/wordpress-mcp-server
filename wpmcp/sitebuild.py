@@ -39,6 +39,9 @@ def swap(html, pairs):
     return html
 
 
+NADIA = {"login": "nadia", "roles": ["administrator"]}
+
+
 def sessions(store, wp):
     """Two more agent sessions: one that reads a page with planted text, one that runs in a loop."""
     clock = [0.0]
@@ -56,9 +59,11 @@ def sessions(store, wp):
         (0, "search_content", {"query": "gaiters"}), (9, "get_content", {"type": "posts", "id": 110}), (6, "get_content", {"type": "posts", "id": 105}),
         (31, "propose_edit", {"type": "posts", "id": 110, "content": swap(gaiters, AGENT_EDITS), "reason": "Shorter sentences and clearer advice"}),
         (12, "propose_edit", {"type": "posts", "id": 105, "title": "Water Filters: Squeeze, Pump or UV?", "reason": "Two posts share this title"})])
+    C.add_rule(store, NADIA, {"kind": "phrase", "value": "cheap", "why": "We sell kit that can be repaired, not cheap kit."})
     run("nightly-seo-bot", DAY + 12.6 * 3600, [
         (0, "audit_site", {}), (4, "propose_fixes", {"title": "Nightly fixes"}),
         (7, "propose_edit", {"type": "posts", "id": 109, "content": "<p>Buy hiking boots for kids. Best kids hiking boots. Cheap kids hiking boots.</p>", "reason": "SEO"}),
+        (5, "propose_edit", {"type": "posts", "id": 109, "title": "Kids Hiking Boots: Cheap Pairs That Last", "reason": "SEO"}),
         *[(3, "audit_site", {}) for _ in range(13)]])
 
 
@@ -77,10 +82,10 @@ def payload():
             c.pop("ms", None)
             c.pop("digest", None)  # covers the demo server's random port
         for e in store.data["log"]:  # the change log runs on the wall clock; give it the scripted time of its call
-            e["at"] = next((c["t"] for c in store.data["calls"] if c.get("set") == e.get("set", 0) or e.get("quarantine") in (c.get("withheld") or []) or ("set" not in e and "quarantine" not in e and c["tool"] == "create_draft")))
+            e["at"] = next((c["t"] for c in store.data["calls"] if c.get("set") == e.get("set", 0) or e.get("quarantine") in (c.get("withheld") or []) or ("rule" in e and c.get("rule") == "house") or ("set" not in e and "quarantine" not in e and "rule" not in e and c["tool"] == "create_draft")))
         # the log above holds what the policy did; replaying it must say the same, or the what-if view would lie
         again = guard.replay(store.data["policy"]["agent"], store.data["calls"])
-        assert all(bool(again[c["seq"]]) == (c["outcome"] == "blocked") for c in store.data["calls"] if c.get("rule") != "quarantine")
+        assert all(bool(again[c["seq"]]) == (c["outcome"] == "blocked") for c in store.data["calls"] if c.get("rule") not in ("quarantine", "house"))
         strip = lambda x: dict(x, title={"raw": x["title"]["raw"]}, content={"raw": x["content"]["raw"]})  # noqa: E731
         posts, pages, media = [strip(x) for x in ivo.list("posts")], [strip(x) for x in ivo.list("pages")], ivo.media()
     finally:

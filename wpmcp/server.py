@@ -25,7 +25,7 @@ import traceback
 
 from . import audit as A
 from . import changes as C
-from . import guard
+from . import guard, house
 from . import impact as I
 from .wp import WP, WPError
 
@@ -266,6 +266,9 @@ class Server:
         posts, pages = self.wp.list("posts"), self.wp.list("pages")
         return A.audit(posts, pages, self.wp.media(), self.redirects, live=A.open_paths(self.wp, A.unlisted(posts, pages)))
 
+    def guidelines(self):
+        return "\n".join([GUIDELINES] + ["- " + house.say(r) for r in self.store.refresh()["policy"]["house"]])
+
     def tools(self):
         return [t for t in TOOLS if t["read"] or self.mode == "propose"]
 
@@ -327,6 +330,10 @@ class Server:
             what = C.active_html("", args["content"])
             if what:
                 raise C.Refused(f"the draft contains {what}, which can't be saved from here")
+            it = [{"target": {"id": 0}, "field": f, "before": "", "after": args[f]} for f in ("title", "content")]
+            stop = next((r for r in (house.broken(self.store.refresh()["policy"]["house"], x) for x in it) if r), None)
+            if stop and self._check:
+                raise C.Blocked("house", "house rule " + house.say(stop))
             p = wp.create_draft("posts", args["title"], args["content"])
             with self.store.tx():
                 self.store.log(wp.user, "created draft", post=p["id"])
@@ -356,7 +363,7 @@ class Server:
                 asked = params.get("protocolVersion")
                 result = {"protocolVersion": asked if asked in SUPPORTED else PROTOCOL, "serverInfo": {"name": "wordpress-mcp", "title": "Proofroom for WordPress", "version": VERSION},
                           "capabilities": {"tools": {"listChanged": False}, "resources": {}, "prompts": {}},
-                          "instructions": "Read and audit the WordPress site, then propose fixes. Every change waits for a person's approval in the review console."}
+                          "instructions": "Read and audit the WordPress site, then propose fixes. Every change waits for a person's approval in the review console. Read wpmcp://guidelines before you propose anything."}
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
@@ -374,7 +381,7 @@ class Server:
             elif method == "resources/read":
                 if params.get("uri") != "wpmcp://guidelines":
                     raise RpcError(-32602, "Unknown resource")
-                result = {"contents": [{"uri": "wpmcp://guidelines", "mimeType": "text/plain", "text": GUIDELINES}]}
+                result = {"contents": [{"uri": "wpmcp://guidelines", "mimeType": "text/plain", "text": self.guidelines()}]}
             elif method == "prompts/list":
                 result = {"prompts": [{"name": "audit-and-fix", "title": "Audit the site and propose fixes", "arguments": []}]}
             elif method == "prompts/get":

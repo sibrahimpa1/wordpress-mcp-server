@@ -111,6 +111,46 @@
     const less = (x, y) => { const rest = y.slice(); return x.filter((t) => { const i = rest.indexOf(t); if (i >= 0) rest.splice(i, 1); return i < 0; }); };
     return { gone: less(tags(before), tags(after)), added: less(tags(after), tags(before)) };
   }
+  /* House rules: wpmcp/house.py. */
+  const LABEL = { title: "title", content: "text", "meta._seo_description": "meta description", "meta._seo_noindex": "search visibility", alt_text: "image descriptions" };
+  const alnum = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
+  function plain(s) {
+    const shown = [...s.matchAll(/\s(?:alt|title)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((m) => " " + (m[1] || m[2] || "")).join(" ");
+    return unescape(s.replace(/<\/?(?:a|abbr|b|code|em|font|i|mark|s|small|span|strong|sub|sup|u|wbr)(?:\s[^>]*)?\/?>|<!--[^]*?-->/gi, "").replace(/<[^>]+>/g, " ") + shown)
+      .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, "").replace(/\u2019/g, "'").replace(/[ \t\n\r\f\v\u00a0\u2009\u202f]+/g, " ").replace(/^ | $/g, "").toLowerCase();
+  }
+  function count(text, value) {
+    const first = [...value][0], last = [...value].pop();
+    let n = 0;
+    for (let i = value ? text.indexOf(value) : -1; i >= 0; i = text.indexOf(value, i + 1)) {
+      const end = i + value.length;
+      if (!(alnum(first) && alnum([...text.slice(Math.max(0, i - 2), i)].pop())) && !(alnum(last) && alnum([...text.slice(end, end + 2)][0]))) n++;
+    }
+    return n;
+  }
+  function breaks(rule, it) {
+    if (rule.page != null && rule.page !== (it.target.on || it.target.id)) return false;
+    if (rule.kind === "lock") return it.field === rule.field;
+    if (typeof it.after !== "string" || typeof it.before !== "string") return false;
+    const v = plain(rule.value), was = count(plain(it.before), v), now = count(plain(it.after), v);
+    return rule.kind === "phrase" ? now > was : now < was;
+  }
+  const broken = (rules, it) => rules.find((r) => breaks(r, it)) || null;
+  function say(r) {
+    const where = r.page != null ? ` on "${r.page_title}"` : "";
+    return `${r.id}: ` + (r.kind === "phrase" ? `never write "${r.value}"${where}` : r.kind === "keep" ? `keep "${r.value}"${where}` : `leave the ${LABEL[r.field]}${where} alone`) + (r.why ? ". " + r.why : "");
+  }
+  /* Words worth a rule when this edit is turned down: what it adds, and the figures and sentences it takes out. */
+  function offers(it) {
+    if (typeof it.after !== "string" || !it.before) return { phrase: [], keep: [] };
+    const a = words(it.before), b = words(it.after), kept = new Set(lcs(a, b).map((p) => p[1])), runs = [[]];
+    b.forEach((w, n) => { if (kept.has(n)) runs.push([]); else runs[runs.length - 1].push(w); });
+    const trim = (s) => unescape(s).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""), after = plain(it.after);
+    const lost = blocks(it.before).flatMap((x) => sentences(x)).map((s) => trim(s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "))).filter((s) => s && after.indexOf(plain(s)) < 0);
+    const figures = lost.flatMap((s) => s.match(/\d[\d.,]*(?:\s?[%€$£]|\s\p{L}+)?/gu) || []).map(trim);
+    const some = (kind, l) => [...new Set(l)].filter((s) => s.length > 2 && s.length <= 120 && breaks({ kind, value: s }, it)).slice(0, 3);
+    return { phrase: some("phrase", runs.filter((r) => r.length && r.length <= 8).map((r) => trim(r.join(" ")))), keep: some("keep", figures.slice(0, 2).concat(lost)) };
+  }
   const byId = (items) => new Map(items.map((i) => [i.id, i]));
   const byPath = (items) => new Map(items.map((i) => [pathOf(i), i]));
   function audit(posts, pages, media, redirects, year, open) {
@@ -332,6 +372,6 @@
     return null;
   }
 
-  const R = { accepted, itemBlock, blocks, sentences, words, lcs, rewrite, merge, conflicts, resolve, audit, score, textOf, wordCount, links, images, markup, pathOf, hostOf, localPath, withEdits, graph, measure, key, impact, plan, gate, simulate, facts, decide, replay, secondPerson, DRAFT };
+  const R = { accepted, itemBlock, blocks, sentences, words, lcs, rewrite, merge, conflicts, resolve, audit, score, textOf, wordCount, links, images, markup, plain, breaks, broken, say, offers, pathOf, hostOf, localPath, withEdits, graph, measure, key, impact, plan, gate, simulate, facts, decide, replay, secondPerson, DRAFT };
   if (typeof module !== "undefined" && module.exports) module.exports = R; else root.Rules = R;
 })(this);
